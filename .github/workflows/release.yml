@@ -37,11 +37,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: ${{ matrix.target }}
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ${{ matrix.board }}
 
@@ -50,7 +50,7 @@ jobs:
 
       - name: Convert to bin format
         run: |
-          cargo install cargo-binutils
+          cargo install --locked cargo-binutils
           rustup component add llvm-tools
           rust-objcopy -O binary \
             target/${{ matrix.target }}/release/${{ matrix.binary }} \
@@ -77,7 +77,7 @@ jobs:
         run: find artifacts -type f
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           generate_release_notes: true
           files: |
