@@ -132,7 +132,7 @@ impl Module for Px4Sitl {
             );
         }
         if let Runner::Native(dir) = &runner {
-            let _ = std::fs::create_dir_all(env::px4_build_dir(dir).join("rootfs"));
+            let _ = tokio::fs::create_dir_all(env::px4_build_dir(dir).join("rootfs")).await;
         }
         let physics = if ctx.physics_backend == Backend::Real {
             format!("Gazebo {}", ctx.airframe.px4_gz_model())
