@@ -46,7 +46,7 @@ jobs:
           key: ${{ matrix.board }}
 
       - name: Build release binary
-        run: cargo build --release -p ${{ matrix.package }} --target ${{ matrix.target }}
+        run: cargo build --locked --release -p ${{ matrix.package }} --target ${{ matrix.target }}
 
       - name: Convert to bin format
         run: |
