@@ -6,8 +6,8 @@ on:
   pull_request:
     branches: [main]
 
-# Least privilege by default; jobs that need more (fmt's auto-commit,
-# coverage upload, release publishing) grant it themselves.
+# Least privilege by default; jobs that need more (the coverage uploads)
+# grant it themselves.
 permissions:
   contents: read
 
@@ -18,29 +18,15 @@ jobs:
   fmt:
     name: Format
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.head_ref }}
-          token: ${{ secrets.GITHUB_TOKEN }}
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: rustfmt
-      - name: Run cargo fmt
-        run: cargo fmt --all
-      - name: Commit formatting changes
-        uses: stefanzweifel/git-auto-commit-action@b863ae1933cb653a53c021fe36dbb774e1fb9403 # v5
-        with:
-          commit_message: "style: apply cargo fmt"
-          branch: ${{ github.head_ref }}
+      - run: cargo fmt --all --check
 
   check:
     name: Check
-    needs: fmt
-    if: always() && !failure()
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -52,8 +38,6 @@ jobs:
 
   test:
     name: Test
-    needs: fmt
-    if: always() && !failure()
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -68,8 +52,6 @@ jobs:
 
   clippy:
     name: Clippy
-    needs: fmt
-    if: always() && !failure()
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -78,12 +60,22 @@ jobs:
           targets: thumbv7em-none-eabihf,thumbv6m-none-eabi
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - run: cargo clippy --workspace -- -D warnings
+      # The default target is thumbv7em (.cargo/config.toml), so this pass
+      # covers libs and firmware binaries. It cannot take --all-targets: the
+      # no_std crates have no test harness on a bare-metal target.
+      - name: Clippy for the embedded targets
+        run: cargo clippy --workspace -- -D warnings
+      # Same host-testable crate set as the Test job, where --all-targets
+      # does work and lints the test code too.
+      - name: Clippy for the host, including tests
+        run: |
+          cargo clippy --workspace \
+            --exclude duet3-firmware --exclude ebb42-firmware --exclude pico-firmware \
+            --exclude actor-framework --exclude wasm-sim \
+            --target x86_64-unknown-linux-gnu --all-targets -- -D warnings
 
   coverage:
     name: Coverage
-    needs: fmt
-    if: always() && !failure()
     runs-on: ubuntu-latest
     env:
       # rust-toolchain.toml says `stable`; this overrides it for the pin below.
@@ -105,8 +97,9 @@ jobs:
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: cargo-llvm-cov@0.9.1
-      # Same host-testable crate set as the Test job. Threshold sits just
-      # below the measured baseline (74.5% lines) so coverage can't regress.
+      # Same host-testable crate set as the Test job. The floor is the
+      # baseline measured on main (74.48% lines at 536f3ea) rounded down, so
+      # coverage cannot regress. Ratchet it up as coverage rises, never down.
       - name: Library coverage on host
         run: |
           cargo llvm-cov --workspace \
@@ -177,8 +170,12 @@ jobs:
       # No --all: that also formats path dependencies (../../middleware).
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # Floor as in the Coverage job: the baseline measured on main (77.48%
+      # lines at 536f3ea) rounded down.
       - name: Tests with coverage
-        run: cargo llvm-cov --workspace --target x86_64-unknown-linux-gnu --cobertura --output-path coverage.xml
+        run: |
+          cargo llvm-cov --workspace --target x86_64-unknown-linux-gnu \
+            --cobertura --output-path coverage.xml --fail-under-lines 77
       - name: Coverage summary
         if: always()
         run: cargo llvm-cov report --target x86_64-unknown-linux-gnu --summary-only
@@ -190,3 +187,40 @@ jobs:
           file: flight/coverage.xml
           language: Rust
           label: code-coverage/flight
+
+  shellcheck:
+    name: Shellcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Pinned: ubuntu-latest's preinstalled shellcheck moves with the runner
+      # image, so a new image could change what this gate reports.
+      - name: Install shellcheck 0.11.0
+        run: |
+          curl -fsSL \
+            https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz \
+            | sudo tar -xJ -C /usr/local/bin --strip-components=1 shellcheck-v0.11.0/shellcheck
+          shellcheck --version
+      # Default severity is `style`, so every finding fails the job.
+      - name: Shellcheck the tracked scripts
+        run: git ls-files -z '*.sh' | xargs -0 -r shellcheck
+
+  # flight/flake.nix is the only nix in the repo; `just flake-check` has run
+  # this by hand until now.
+  nix:
+    name: Nix
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flight
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      # nixpkgs-fmt, the flake's own `formatter` output, pinned by flake.lock.
+      - run: nix fmt -- --check .
+      # Evaluates every output (packages, apps, devShell) without building
+      # them: flightsim needs a PX4 image to run, not to evaluate.
+      - run: nix flake check --no-build
