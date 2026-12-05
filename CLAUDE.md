@@ -13,9 +13,18 @@ cargo test --workspace \
   --exclude duet3-firmware --exclude ebb42-firmware --exclude pico-firmware \
   --exclude actor-framework --exclude wasm-sim \
   --target x86_64-unknown-linux-gnu  # run all tests on host
-cargo clippy --workspace         # lint
+cargo clippy --workspace -- -D warnings   # lint for the embedded targets
+cargo clippy --workspace \
+  --exclude duet3-firmware --exclude ebb42-firmware --exclude pico-firmware \
+  --exclude actor-framework --exclude wasm-sim \
+  --target x86_64-unknown-linux-gnu --all-targets -- -D warnings  # lint tests too
 cargo fmt --all                  # format
+cargo fmt --all --check          # what CI gates on
 ```
+
+CI gates every PR on these (jobs Format, Check, Test, Clippy, Coverage, Flight
+sim, Shellcheck, Nix). Coverage has a floor: 74% lines here, 77% in `flight/`.
+Raise a floor when coverage rises; never lower one to get green.
 
 ## Architecture
 
