@@ -12,3 +12,7 @@ anyhow.workspace = true
 async-trait.workspace = true
 tokio.workspace = true
 libc = "0.2"
+
+[dev-dependencies]
+# The ignored end-to-end tests drive real PX4 over MAVLink.
+flight-mav.workspace = true

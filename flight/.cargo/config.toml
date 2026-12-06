@@ -1,0 +1,6 @@
+# The repo root's .cargo/config.toml targets the printer firmware
+# (thumbv7em-none-eabihf). cargo walks up from the invocation directory, so
+# without this file every `cargo` command inside flight/ cross-compiles a
+# host-only workspace and fails with "can't find crate for `std`".
+[build]
+target = "x86_64-unknown-linux-gnu"

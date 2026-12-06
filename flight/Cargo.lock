@@ -716,6 +716,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "flight-core",
+ "flight-mav",
  "libc",
  "tokio",
 ]

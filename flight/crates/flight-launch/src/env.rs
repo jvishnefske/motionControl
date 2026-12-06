@@ -70,6 +70,21 @@ pub fn px4_env(airframe: Airframe, physics: Backend, home: GeoPoint) -> Vec<(Str
     } else {
         env.push(kv("PX4_SYS_AUTOSTART", airframe.px4_autostart_sih()));
         env.push(kv("PX4_SIM_MODEL", airframe.px4_sih_model()));
+        if airframe.is_fixed_wing() {
+            env.extend(sih_airplane_params());
+        }
+    }
+    if airframe.is_fixed_wing() {
+        // rc.fw_defaults sets MIS_TKO_LAND_REQ 2 ("require a landing"), and
+        // NAV_RETURN_TO_LAUNCH does not count as one: PX4's
+        // FeasibilityChecker only sets `_landing_valid` for NAV_LAND or a
+        // validated fixed-wing landing pattern. Our fixed-wing missions end
+        // in RTL, so with the airframe default PX4 marks the mission invalid
+        // after a successful upload -- AUTO.MISSION is then refused with
+        // "Switching to Mission is currently not available" and MISSION_START
+        // with "Mission start denied! No valid mission", and the test only
+        // fails on its own timeout. 0 is "no requirements".
+        env.push(kv("PX4_PARAM_MIS_TKO_LAND_REQ", 0));
     }
     env.push(kv("PX4_HOME_LAT", home.lat));
     env.push(kv("PX4_HOME_LON", home.lon));
@@ -77,9 +92,68 @@ pub fn px4_env(airframe: Airframe, physics: Backend, home: GeoPoint) -> Vec<(Str
     env
 }
 
+/// Propulsion and airspeed parameters for PX4's SIH aeroplane
+/// (`10041_sihsim_airplane`), as `PX4_PARAM_*` overrides.
+///
+/// That airframe is missing its propulsion configuration. SIH's fixed-wing
+/// branch takes thrust from `_thruster[0]`, which is driven by
+/// `SIH_F_T_MAX`/`SIH_F_CT*` (sih.cpp:449); `SIH_T_MAX` -- the only thrust
+/// parameter 10041 sets -- is read solely by the multicopter and VTOL
+/// branches. So the aeroplane flies on the 2.0 N `SIH_F_T_MAX` default and
+/// tops out at ~5.2 m/s at full throttle, under its own `FW_AIRSPD_MIN` of
+/// 10 m/s: it climbs at ~0.18 m/s (a 1:30 gradient, so ~1.8 km of ground
+/// track to make 60 m) and then sinks to the ground in the first turn. Raising
+/// `SIH_T_MAX` changes nothing, which is how this was found -- 6 N, 20 N and
+/// 60 N all give the same 5.2 m/s.
+///
+/// The values are PX4's own, copied from `1101_rc_plane_sih.hil`, the HIL
+/// airframe for the same 0.3 kg aeroplane, which does configure all of this
+/// (propeller model plus a 7/10/12 m/s airspeed envelope in place of the
+/// 10/15/20 fixed-wing default). With them the model holds ~9.6 m/s at 0.65
+/// throttle and climbs properly.
+fn sih_airplane_params() -> Vec<(String, String)> {
+    vec![
+        // Propeller model: with SIH_F_CT0 > 0 this overrides F_T_MAX/F_Q_MAX.
+        kv("PX4_PARAM_SIH_F_T_MAX", 6),
+        kv("PX4_PARAM_SIH_F_Q_MAX", 0.03),
+        kv("PX4_PARAM_SIH_F_CT0", 0.131),
+        kv("PX4_PARAM_SIH_F_CT1", 0.004),
+        kv("PX4_PARAM_SIH_F_CT2", -0.146),
+        kv("PX4_PARAM_SIH_F_CP0", 0.0777),
+        kv("PX4_PARAM_SIH_F_CP1", 0.0498),
+        kv("PX4_PARAM_SIH_F_CP2", -0.11),
+        kv("PX4_PARAM_SIH_F_DIA_INCH", 8),
+        kv("PX4_PARAM_SIH_F_RPM_MAX", 9000),
+        // Airspeed envelope to match the thrust the model actually has.
+        kv("PX4_PARAM_FW_AIRSPD_MIN", 7),
+        kv("PX4_PARAM_FW_AIRSPD_TRIM", 10),
+        kv("PX4_PARAM_FW_AIRSPD_MAX", 12),
+        // 10041 sets RWTO_TKOFF 1, but SIH has no landing gear or ground-roll
+        // model, so the runway-takeoff state machine never reaches its
+        // airspeed threshold and the aeroplane taxis in circles with `landed`
+        // still true. With it off PX4 takes the launch-detector path, and
+        // since FW_LAUN_DETCN_ON defaults to 0 the detector is force-set to
+        // "flying" at once (FixedWingModeManager.cpp:1150) -- a hand launch,
+        // which is what this model can represent. The Gazebo cessna keeps
+        // RWTO_TKOFF 1: that model does have wheels and a runway.
+        kv("PX4_PARAM_RWTO_TKOFF", 0),
+    ]
+}
+
 /// `build/px4_sitl_default` of a PX4 checkout.
 pub fn px4_build_dir(px4_dir: &Path) -> PathBuf {
     px4_dir.join("build/px4_sitl_default")
+}
+
+/// PX4's persisted parameter stores inside a native checkout's `rootfs`.
+/// Removing these before a run makes it start from the compiled-in defaults;
+/// see the call site in `px4.rs` for why that matters.
+pub fn px4_param_files(px4_dir: &Path) -> Vec<PathBuf> {
+    let rootfs = px4_build_dir(px4_dir).join("rootfs");
+    ["parameters.bson", "parameters_backup.bson"]
+        .iter()
+        .map(|f| rootfs.join(f))
+        .collect()
 }
 
 /// What `gz_env.sh` (generated from gz_env.sh.in) exports, for a native
@@ -399,6 +473,64 @@ mod tests {
         );
         assert_eq!(get(&q, "PX4_SYS_AUTOSTART"), Some("10040"));
         assert_eq!(get(&q, "PX4_SIM_MODEL"), Some("sihsim_quadx"));
+    }
+
+    /// The parameter overrides the fixed-wing airframes need from PX4 v1.18.
+    /// rcS applies `PX4_PARAM_<NAME>` after sourcing the airframe file, so
+    /// these win over its `param set-default`s.
+    #[test]
+    fn fixed_wing_param_overrides() {
+        let sih = px4_env(
+            Airframe::FixedWing,
+            Backend::Simulated,
+            GeoPoint::PX4_DEFAULT_HOME,
+        );
+        // RTL is not a landing, and rc.fw_defaults demands one.
+        assert_eq!(get(&sih, "PX4_PARAM_MIS_TKO_LAND_REQ"), Some("0"));
+        // SIH has no ground roll, so runway takeoff can never complete.
+        assert_eq!(get(&sih, "PX4_PARAM_RWTO_TKOFF"), Some("0"));
+        // The propulsion 10041_sihsim_airplane forgets, from PX4's own
+        // 1101_rc_plane_sih.hil for the same aeroplane.
+        assert_eq!(get(&sih, "PX4_PARAM_SIH_F_T_MAX"), Some("6"));
+        assert_eq!(get(&sih, "PX4_PARAM_SIH_F_CT0"), Some("0.131"));
+        assert_eq!(get(&sih, "PX4_PARAM_SIH_F_RPM_MAX"), Some("9000"));
+        assert_eq!(get(&sih, "PX4_PARAM_FW_AIRSPD_TRIM"), Some("10"));
+
+        // Gazebo flies the cessna, which has wheels and its own propulsion:
+        // only the landing requirement is lifted there.
+        let gz = px4_env(
+            Airframe::FixedWing,
+            Backend::Real,
+            GeoPoint::PX4_DEFAULT_HOME,
+        );
+        assert_eq!(get(&gz, "PX4_PARAM_MIS_TKO_LAND_REQ"), Some("0"));
+        assert_eq!(get(&gz, "PX4_PARAM_RWTO_TKOFF"), None);
+        assert_eq!(get(&gz, "PX4_PARAM_SIH_F_T_MAX"), None);
+
+        // None of this applies to the quadrotor.
+        let q = px4_env(
+            Airframe::Quadrotor,
+            Backend::Simulated,
+            GeoPoint::PX4_DEFAULT_HOME,
+        );
+        assert!(
+            !q.iter().any(|(k, _)| k.starts_with("PX4_PARAM_")),
+            "quadrotor needs no parameter overrides: {q:?}"
+        );
+    }
+
+    /// The parameter stores `Px4Sitl::start` clears so a run begins from
+    /// PX4's compiled-in defaults.
+    #[test]
+    fn param_files_live_in_rootfs() {
+        let files = px4_param_files(Path::new("/px4"));
+        assert_eq!(
+            files,
+            vec![
+                PathBuf::from("/px4/build/px4_sitl_default/rootfs/parameters.bson"),
+                PathBuf::from("/px4/build/px4_sitl_default/rootfs/parameters_backup.bson"),
+            ]
+        );
     }
 
     #[test]

@@ -42,10 +42,34 @@ or back home (fixed-wing). A test fails on timeout or if the vehicle disarms in 
 
 ## Real PX4 / Gazebo
 
-PX4 and gz Harmonic are not in nixpkgs, so there are two ways to run them:
+**Gazebo comes from nix.** nixpkgs itself still has no gz-sim, but
+`nix-ros-overlay`'s `rosPackages.jazzy.gz-*-vendor` packages carry the whole gz
+Harmonic 8 stack, and `nix develop ./flight` puts a working `gz` 8.15 on PATH
+with `GZ_CONFIG_PATH`, `GZ_SIM_RESOURCE_PATH` and `GZ_SIM_SYSTEM_PLUGIN_PATH`
+already set, so `Factory::available(Physics)` reports Real as runnable. (The
+`gz` on PATH is a wrapper: the vendored `gz-transport` `libexec` helpers ship
+an RPATH that omits their own `$out/lib`, which otherwise breaks every
+`gz service` call. See the comment in `flake.nix`.)
+
+**PX4 is still a source checkout**, there is no PX4 package:
+- `nix develop ./flight#px4` is the build shell — cmake, ninja, gcc, PX4's
+  python set (with `empy` pinned to 3.3.4, since PX4 rejects 4.x, and
+  `pyros-genmsg` vendored because nixpkgs lacks it), plus the gz 8 prefixes and
+  OpenCV on `CMAKE_PREFIX_PATH` so `gz_bridge` and the `gz_plugins` actually
+  build. Without those prefixes cmake silently skips `gz_bridge` and every
+  `gz_*` airframe then dies at runtime with "gz_bridge failed".
+
+      git clone --recursive https://github.com/PX4/PX4-Autopilot ~/src/PX4-Autopilot
+      cd ~/src/PX4-Autopilot && git checkout v1.18.0 && git submodule update --init --recursive
+      nix develop ./flight#px4 --command make -C ~/src/PX4-Autopilot px4_sitl
+      export FLIGHT_PX4_DIR=$HOME/src/PX4-Autopilot
+
 - `just px4-image` (or `nix run .#build-px4-image`) builds `flight-px4-gz:latest`
-  from `docker/px4-gz.Dockerfile`. That's about 10 GB, and it runs with `--network host`.
-- `FLIGHT_PX4_DIR=/path/to/PX4-Autopilot`, a native checkout built with `make px4_sitl`.
+  from `docker/px4-gz.Dockerfile` instead. That's about 10 GB, and it runs with
+  `--network host`. It needs docker, which the nix route does not.
+
+What was actually verified against real PX4 v1.18.0, and the bugs that came out
+of it, is in [PX4_REPORT.md](PX4_REPORT.md).
 
 Other environment variables: `FLIGHT_PX4_IMAGE`, `FLIGHT_GZ_WORLD`, `FLIGHT_QGC`.
 The menu greys out a Real backend that can't run on this machine and gives the reason.

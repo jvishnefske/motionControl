@@ -74,11 +74,17 @@ impl Airframe {
         }
     }
 
-    /// Cruise speed, m/s.
+    /// Cruise speed, m/s. Only used to size [`Mission::timeout_s`].
+    //
+    // The fixed-wing figure is measured, not nominal: PX4's SIH aeroplane
+    // holds ~9.6 m/s once it is given the propulsion parameters its airframe
+    // file omits (see `flight_launch::env::sih_airplane_params`), against the
+    // 15 m/s this used to assume. 15 m/s made `timeout_s` too small for the
+    // mission the vehicle actually flies.
     pub fn cruise_speed_ms(self) -> f64 {
         match self {
             Airframe::Quadrotor => 5.0,
-            Airframe::FixedWing => 15.0,
+            Airframe::FixedWing => 10.0,
         }
     }
 }

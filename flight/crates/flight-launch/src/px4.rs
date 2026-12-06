@@ -9,7 +9,7 @@ use crate::config::{LaunchConfig, Runner};
 use crate::env::{self, DockerRun, PX4_CONTAINER};
 use crate::proc::{Logger, Proc, SharedStatus, Spec, get_status, new_status, set_status};
 
-/// Printed by px4 main.cpp when rcS finished.
+/// Printed by px4 main.cpp (platforms/posix/.../main.cpp:630) when rcS finished.
 const READY: &[&str] = &["Startup script returned successfully"];
 /// rcS failed, or px4-rc.gzsim gave up on Gazebo.
 const FAIL: &[&str] = &[
@@ -126,13 +126,36 @@ impl Module for Px4Sitl {
             log.log(
                 LogLevel::Warn,
                 format!(
-                    "PX4 instance 0 always uses udp 14550 (GCS) and 14540 (API); ignoring {:?}",
+                    "PX4 instance 0 binds udp 18570 (GCS link, pushes to 14550) \
+                     and 14580 (API link, pushes to 14540); ignoring {:?}",
                     ctx.ports
                 ),
             );
         }
         if let Runner::Native(dir) = &runner {
-            let _ = std::fs::create_dir_all(env::px4_build_dir(dir).join("rootfs"));
+            let rootfs = env::px4_build_dir(dir).join("rootfs");
+            let _ = std::fs::create_dir_all(&rootfs);
+            // PX4 saves changed parameters to rootfs/parameters.bson and
+            // reloads them on the next boot, so a run inherits state from
+            // whatever ran before it. A quadrotor run leaves behind
+            // SYS_AUTOSTART (10040), the CAL_{ACC,GYRO,MAG,BARO}*_ID sensor
+            // ids, EKF2_MAG_DECL and SENS_DPRES_OFF. The airframe files
+            // mostly re-assert themselves because they use `param
+            // set-default`, and PX4_SYS_AUTOSTART overrides the stored
+            // SYS_AUTOSTART, so this is not known to change the outcome of a
+            // run -- but a test that is meant to be reproducible should not
+            // depend on the order the suite happens to run in. Start from
+            // PX4's compiled-in defaults every time.
+            for f in env::px4_param_files(dir) {
+                if let Err(e) = std::fs::remove_file(&f)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    log.log(
+                        LogLevel::Warn,
+                        format!("could not remove stale {}: {e}", f.display()),
+                    );
+                }
+            }
         }
         let physics = if ctx.physics_backend == Backend::Real {
             format!("Gazebo {}", ctx.airframe.px4_gz_model())

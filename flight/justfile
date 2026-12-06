@@ -12,8 +12,14 @@ test:
     cargo clippy --workspace --all-targets -- -D warnings
 
 # Tests that launch real PX4 (needs FLIGHT_PX4_DIR or the image).
+#
+# These fly whole missions, so they take minutes, and they run serially: PX4
+# instance 0 hard-codes udp 14540/14550/18570. They skip cleanly when no PX4 is
+# available. The gz world-spawn test additionally needs `gz` on PATH, which
+# `nix develop ./flight` provides; build PX4 in `nix develop ./flight#px4` or
+# its gz_bridge is missing and the gz airframes cannot start.
 test-px4:
-    cargo test -p flight-launch -- --ignored --nocapture
+    cargo test -p flight-launch -- --ignored --nocapture --test-threads=1
 
 # Build the PX4 SITL + Gazebo Harmonic image (docker/px4-gz.Dockerfile).
 px4-image *args:

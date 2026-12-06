@@ -28,12 +28,24 @@ pub const OWN_COMPONENT_ID: u8 = 190;
 /// A vehicle is considered gone after this long without a heartbeat.
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// What an unused int32 mission-item param (`x`/`y`) must be. The MAVLink spec
+/// defines INT32_MAX as "not used"; PX4 v1.18's `int_param_is_unset` accepts
+/// INT32_MAX or INT32_MIN and nothing else -- notably not 0.
+const UNSET_INT_PARAM: i32 = i32::MAX;
+
 /// Stream rates requested from the vehicle (message id, Hz).
-const STREAMS: [(u32, f32); 8] = [
+//
+// MISSION_CURRENT (42) is deliberately absent: PX4 v1.18 has no
+// MISSION_CURRENT stream (no streams/MISSION_CURRENT.hpp, and
+// `get_stream_name` cannot resolve it), so SET_MESSAGE_INTERVAL for it comes
+// back MAV_RESULT_FAILED. PX4 pushes MISSION_CURRENT from
+// MavlinkMissionManager whenever the sequence or the finished flag changes,
+// which is all the mission runner needs. The same goes for
+// MISSION_ITEM_REACHED.
+const STREAMS: [(u32, f32); 7] = [
     (33, 10.0), // GLOBAL_POSITION_INT
     (30, 10.0), // ATTITUDE
     (245, 2.0), // EXTENDED_SYS_STATE
-    (42, 2.0),  // MISSION_CURRENT
     (24, 2.0),  // GPS_RAW_INT
     (1, 1.0),   // SYS_STATUS
     (147, 1.0), // BATTERY_STATUS
@@ -532,19 +544,36 @@ async fn heartbeat_loop(inner: Arc<Inner>) {
     }
 }
 
-/// `flight_core::MissionItem` -> MISSION_ITEM_INT (MAV_FRAME_GLOBAL_RELATIVE_ALT_INT).
-// The _INT frame is deprecated in favour of its synonym, but it is what PX4,
-// QGC and MAVSDK send for mission items.
+/// `flight_core::MissionItem` -> MISSION_ITEM_INT.
+//
+// Positional items use MAV_FRAME_GLOBAL_RELATIVE_ALT_INT: the _INT frame is
+// deprecated in favour of its synonym, but it is what PX4, QGC and MAVSDK
+// send, and PX4 only accepts the _INT frames once a MISSION_ITEM_INT has put
+// its mission manager in `_int_mode` (mavlink_mission.cpp:1474).
+//
+// RETURN_TO_LAUNCH carries no coordinate and must go out in
+// MAV_FRAME_MISSION. PX4 v1.18 splits MAVLink mission items on the frame
+// (mavlink_mission.cpp:1468): only the MAV_FRAME_MISSION branch has a
+// `case MAV_CMD_NAV_RETURN_TO_LAUNCH` (:1765), so in a global frame RTL falls
+// through to `default:` and is refused with MAV_MISSION_UNSUPPORTED. It does
+// not even get that far in practice -- v1.18 added a per-command parameter
+// mask (mavlink_command_params.hpp), and RTL's entry is `{ 20, 0x00, 0x00 }`
+// ("no params"), so every one of params 1-7 must be unset. For an int-frame
+// item "unset" for x/y means INT32_MAX or INT32_MIN, *not* 0
+// (`int_param_is_unset`), so x = y = 0 is read as a real latitude and the
+// upload is rejected with MAV_MISSION_INVALID_PARAM5_X.
 #[allow(deprecated)]
 pub fn mission_item_int(seq: u16, item: &MissionItem, target: (u8, u8)) -> MISSION_ITEM_INT_DATA {
     let deg = |v: f64| (v * 1e7).round() as i32;
-    let (command, p, x, y, z) = match *item {
+    let pos = MavFrame::MAV_FRAME_GLOBAL_RELATIVE_ALT_INT;
+    let (command, p, x, y, z, frame) = match *item {
         MissionItem::Takeoff { lat, lon, alt_m } => (
             MavCmd::MAV_CMD_NAV_TAKEOFF,
             [0.0, 0.0, 0.0, f32::NAN],
             deg(lat),
             deg(lon),
             alt_m as f32,
+            pos,
         ),
         MissionItem::Waypoint {
             lat,
@@ -557,6 +586,7 @@ pub fn mission_item_int(seq: u16, item: &MissionItem, target: (u8, u8)) -> MISSI
             deg(lat),
             deg(lon),
             alt_m as f32,
+            pos,
         ),
         MissionItem::Land { lat, lon } => (
             MavCmd::MAV_CMD_NAV_LAND,
@@ -564,8 +594,20 @@ pub fn mission_item_int(seq: u16, item: &MissionItem, target: (u8, u8)) -> MISSI
             deg(lat),
             deg(lon),
             0.0,
+            pos,
         ),
-        MissionItem::ReturnToLaunch => (MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH, [0.0; 4], 0, 0, 0.0),
+        // All seven params unset, and MAV_FRAME_MISSION so PX4 takes its
+        // no-coordinate branch. NaN rather than 0.0 for the floats: PX4 accepts
+        // either (`param_is_unset`) but logs the 0.0 spelling as a
+        // "use NaN" sentinel warning.
+        MissionItem::ReturnToLaunch => (
+            MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH,
+            [f32::NAN; 4],
+            UNSET_INT_PARAM,
+            UNSET_INT_PARAM,
+            f32::NAN,
+            MavFrame::MAV_FRAME_MISSION,
+        ),
     };
     MISSION_ITEM_INT_DATA {
         param1: p[0],
@@ -579,7 +621,7 @@ pub fn mission_item_int(seq: u16, item: &MissionItem, target: (u8, u8)) -> MISSI
         command,
         target_system: target.0,
         target_component: target.1,
-        frame: MavFrame::MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
+        frame,
         current: u8::from(seq == 0),
         autocontinue: 1,
         ..Default::default()
@@ -800,5 +842,80 @@ mod tests {
         assert_eq!(last.command, MavCmd::MAV_CMD_NAV_LAND);
         let rtl = mission_item_int(0, &MissionItem::ReturnToLaunch, (1, 1));
         assert_eq!(rtl.command, MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH);
+    }
+
+    /// PX4 v1.18 refuses a RETURN_TO_LAUNCH item that carries a coordinate.
+    /// Its parameter table entry is `{ 20, 0x00, 0x00 }` ("no params"), and
+    /// for an int-frame item only INT32_MAX/INT32_MIN count as "unset" for
+    /// x/y -- 0 is a real latitude, which got the whole upload rejected with
+    /// MAV_MISSION_INVALID_PARAM5_X. On top of that, only PX4's
+    /// MAV_FRAME_MISSION branch handles NAV_RETURN_TO_LAUNCH at all; in a
+    /// global frame it falls through to MAV_MISSION_UNSUPPORTED.
+    #[test]
+    #[allow(deprecated)]
+    fn rtl_item_carries_no_position() {
+        let rtl = mission_item_int(5, &MissionItem::ReturnToLaunch, (1, 1));
+        assert_eq!(rtl.command, MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH);
+        assert_eq!(rtl.frame, MavFrame::MAV_FRAME_MISSION);
+        assert_eq!(rtl.x, i32::MAX, "x must be the spec's 'unused' sentinel");
+        assert_eq!(rtl.y, i32::MAX, "y must be the spec's 'unused' sentinel");
+        for (n, p) in [rtl.param1, rtl.param2, rtl.param3, rtl.param4, rtl.z]
+            .iter()
+            .enumerate()
+        {
+            assert!(p.is_nan(), "param {n} must be unset, got {p}");
+        }
+        // Not the first item, so not `current`.
+        assert_eq!(rtl.current, 0);
+    }
+
+    /// Positional items keep the _INT global frame, and their unused float
+    /// params stay NaN (PX4 accepts 0.0 too but logs it as a sentinel).
+    #[test]
+    #[allow(deprecated)]
+    fn positional_items_use_the_int_global_frame() {
+        let home = GeoPoint::PX4_DEFAULT_HOME;
+        for item in [
+            MissionItem::Takeoff {
+                lat: home.lat,
+                lon: home.lon,
+                alt_m: 60.0,
+            },
+            MissionItem::Waypoint {
+                lat: home.lat,
+                lon: home.lon,
+                alt_m: 60.0,
+                acceptance_m: 30.0,
+            },
+            MissionItem::Land {
+                lat: home.lat,
+                lon: home.lon,
+            },
+        ] {
+            let m = mission_item_int(1, &item, (1, 1));
+            assert_eq!(m.frame, MavFrame::MAV_FRAME_GLOBAL_RELATIVE_ALT_INT);
+            assert_eq!(m.x, (home.lat * 1e7).round() as i32);
+            assert_eq!(m.y, (home.lon * 1e7).round() as i32);
+            // PX4 ignores NAV_TAKEOFF param1 for MC and reads param4 as the
+            // yaw setpoint; NaN there means "no yaw", which is what the
+            // navigator wants for a takeoff.
+            assert!(m.param4.is_nan(), "yaw must be NaN for {item:?}");
+            assert_eq!(m.autocontinue, 1);
+        }
+    }
+
+    /// PX4 v1.18 has no MISSION_CURRENT stream, so asking for one comes back
+    /// MAV_RESULT_FAILED. It is pushed on change instead.
+    #[test]
+    fn stream_requests_exclude_mission_current() {
+        assert!(
+            !STREAMS.iter().any(|(id, _)| *id == 42),
+            "MISSION_CURRENT (42) is not a PX4 stream"
+        );
+        for (id, hz) in STREAMS {
+            assert!(hz > 0.0, "stream {id} needs a positive rate");
+            // HEARTBEAT is explicitly rejected by PX4's set_message_interval.
+            assert_ne!(id, 0, "HEARTBEAT cannot be rate-configured");
+        }
     }
 }
