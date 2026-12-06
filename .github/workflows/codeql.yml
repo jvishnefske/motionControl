@@ -28,26 +28,40 @@
 #   - `concurrency`, so a second push to a branch cancels the first rather
 #     than queueing behind it, and `timeout-minutes` on every job.
 #
-# Rust runs on main, on the weekly schedule and on a manual run -- not on
-# pull requests. That is the conclusion of measuring it on
-# jvishnefske/middleware, where the Rust job took 45 minutes and then, after
-# two crates were added to that repository's dependency graph, over 75: the
-# cost is almost entirely resolving and querying the dependency graph rather
-# than the first-party code, and query evaluation grows faster than the
-# graph does. The two levers that would shrink it both cost real coverage
-# (restricting cargo features `cfg`s out our own source; dropping queries
-# from the suite is the opposite of the point), so instead the whole default
-# suite runs over all production Rust, with nothing excluded or suppressed,
-# on every merge to main and once a week.
+# Both languages, Rust included, run on pull requests as well as on main and
+# the schedule. That differs from jvishnefske/middleware, which carries the
+# same workflow but keeps `rust` off its pull-request path, so it is worth
+# saying why rather than letting the two drift and look arbitrary.
 #
-# This repository is far smaller than middleware -- 67 Rust files, 75
-# packages in the root lock file -- so its Rust job may well be quick enough
-# to gate a pull request on. The wall time is reported on each run; if it
-# stays comfortably short, moving `rust` back into the pull-request set is a
-# one-line change to the `changes` job below. Until then, note the
-# consequence: this is a Rust repository, so a pull request that touches only
-# Rust selects no language at all and `CodeQL complete` passes without
-# scanning anything. Rust's findings arrive on merge.
+# The difference is measured, not assumed. Rust here:
+#
+#   extraction 1min54s -- LoadManifest (cargo resolving and downloading
+#   dependencies for both workspaces) 31s, ParseLibrary 20s, ExtractLibrary
+#   25s, and extracting our own 67 files 1.2s -- then finalizing 24s and the
+#   default suite's 38 queries 2min26s. 5min01s in total.
+#
+# The same job on middleware took 45 minutes, and then over 75 once two
+# crates joined its dependency graph. Nearly all of CodeQL's Rust cost is
+# resolving and then querying the dependency graph rather than the
+# first-party code, and query evaluation grows faster than the graph does.
+# middleware resolves ten Cargo workspaces with every feature enabled, which
+# reaches zenoh, tonic, rustls and opentelemetry; this repository resolves
+# two, 75 packages in the root lock file, mostly no_std embedded crates. Five
+# minutes gates a pull request comfortably; 45 does not.
+#
+# So the rule is the measurement, not the language: Rust gates a pull request
+# wherever it is quick enough to, and this repository is. Keeping it off the
+# pull-request path here would have meant that a repository which is almost
+# entirely Rust scanned nothing at all on a Rust-only pull request, with
+# every finding arriving only after merge.
+#
+# If that 5 minutes creeps -- a heavier dependency landing in flight/, say,
+# which already pulls tokio and mavlink -- the wall time is on every run, and
+# the fix is to drop `rust` from the `pick` list in the `changes` job below
+# so main and the schedule carry it alone. Do not reach instead for the two
+# levers that would shrink the analysis itself: restricting cargo features
+# `cfg`s out our own source, and dropping queries from the default suite is
+# the opposite of the point.
 name: CodeQL
 
 on:
@@ -93,25 +107,27 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Rust is analysed on main, on the weekly schedule and on a manual
-          # run, but not on pull requests. See the note at the top of the file.
-          if [ "$EVENT" != "pull_request" ]; then
-            echo 'languages=["actions","rust"]' >> "$GITHUB_OUTPUT"
-            echo "\`$EVENT\`: analyzing every language, Rust included." \
-              >> "$GITHUB_STEP_SUMMARY"
+          all='["actions","rust"]'
+
+          everything() {
+            echo "languages=$all" >> "$GITHUB_OUTPUT"
+            echo "$1" >> "$GITHUB_STEP_SUMMARY"
             exit 0
+          }
+
+          # Main, the schedule and a manual run analyse everything, whatever
+          # the diff says.
+          if [ "$EVENT" != "pull_request" ]; then
+            everything "\`$EVENT\`: analyzing every language."
           fi
 
           files=$(git diff --name-only "$BASE" HEAD)
 
           # A change to this workflow or to the CodeQL configuration can
-          # affect any language, so it re-runs all of the quick ones.
+          # affect any language, so it re-runs all of them.
           if printf '%s\n' "$files" |
              grep -qE '^\.github/(workflows/codeql\.yml|codeql/)'; then
-            echo 'languages=["actions"]' >> "$GITHUB_OUTPUT"
-            echo "CodeQL's own configuration changed: analyzing every pull-request language." \
-              >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+            everything "CodeQL's own configuration changed: analyzing every language."
           fi
 
           langs=()
@@ -120,8 +136,11 @@ jobs:
               langs+=("$1")
             fi
           }
-          # No `rust` here, on purpose -- main and the schedule cover it.
+          # Anything the extractor for that language would read, plus the
+          # manifests that change what it resolves. `rust` is here because it
+          # takes five minutes on this repository -- see the top of the file.
           pick actions '^\.github/(workflows|actions)/'
+          pick rust    '\.rs$|(^|/)(Cargo\.(toml|lock)|rust-toolchain\.toml)$'
 
           if [ ${#langs[@]} -eq 0 ]; then
             languages='[]'
@@ -137,12 +156,14 @@ jobs:
     needs: changes
     if: needs.changes.outputs.languages != '[]'
     runs-on: ubuntu-latest
-    # `actions` finishes in well under a minute, so 45 minutes means a job
-    # that reaches it is wedged rather than slow. Rust gets its own budget
-    # for the runs where nothing waits on it. Both exist so that a job is
-    # capped instead of sitting on a runner for the six hours Actions would
-    # otherwise allow.
-    timeout-minutes: ${{ matrix.language == 'rust' && 120 || 45 }}
+    # `actions` takes well under a minute and `rust` five, so one cap does
+    # for both: a job that reaches 45 minutes is wedged, not slow. Rust had
+    # its own 120-minute budget while it ran only where nothing waited on
+    # it; now that it gates a pull request, nine times the measured time is
+    # headroom enough, and a wedged job should not hold a pull request for
+    # two hours. The cap exists so nothing sits on a runner for the six
+    # hours Actions would otherwise allow.
+    timeout-minutes: 45
     permissions:
       security-events: write
       contents: read
