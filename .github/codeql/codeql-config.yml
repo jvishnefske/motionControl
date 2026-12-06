@@ -1,0 +1,32 @@
+# Shared CodeQL configuration for .github/workflows/codeql.yml.
+#
+# `paths-ignore` applies to interpreted languages and to compiled languages
+# analysed without a build. Both languages here run with `build-mode: none`,
+# so it applies to both.
+#
+# Deliberately absent: `queries`, `packs`, `query-filters` and
+# `disable-default-queries`. Incremental pull-request analysis is only
+# granted to a configuration that runs the default code-scanning suite and
+# nothing else, so adding a query pack here would silently turn every pull
+# request back into a full scan. Add one only with that trade in mind.
+name: "motionControl"
+
+paths-ignore:
+  # Test-only trees. Excluding tests from SAST is the usual trade: a finding
+  # in a test is not a finding in the product. Here that is two files,
+  # flight/crates/flight-{launch,sim}/tests/, against 65 source files that
+  # stay in scope. Unit tests live in `#[cfg(test)]` modules inside src/ and
+  # are still analysed.
+  - "**/tests"
+
+  # Build outputs. Gitignored, so normally absent from a checkout; listed so
+  # a dirty or cached workspace cannot pull generated code into a database.
+  - "**/target"
+  - result
+  - "result-*"
+  - flight/.px4
+
+  # Nothing is excluded as vendored or as documentation, because this
+  # repository has neither: there is no vendored or generated tree, and the
+  # only prose is CLAUDE.md, MVP.md and flight/README.md, which no extractor
+  # reads anyway.

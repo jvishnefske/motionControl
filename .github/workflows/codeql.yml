@@ -1,0 +1,242 @@
+# CodeQL code scanning: one job per language, in parallel, nothing compiled.
+#
+# This replaces code scanning's "default setup", which analysed `actions` and
+# `rust` in one sequential job with `autobuild`, on every push and every pull
+# request. The same setup on jvishnefske/middleware never finished: runs sat
+# "in progress" for up to two and a half hours, held their runners so main's
+# own CI queued behind them, and left every pull request's checks pending.
+# Default setup here is disabled (`state=not-configured`); this workflow is
+# the replacement, and the two must not both be on.
+#
+# What keeps it quick:
+#
+#   - `build-mode: none` for both languages. Nothing is built: CodeQL reads
+#     the source. Rust supports no other mode, and `actions` never needed a
+#     build, so no `autobuild` runs anywhere.
+#   - One matrix job per language with `fail-fast: false`, so they run at
+#     once and a failure in one still reports the other.
+#   - Incremental analysis on pull requests, where it exists. GitHub caches
+#     an "overlay base" database built from main and analyses only a pull
+#     request's changed code against it. It requires `build-mode: none` and
+#     the default query suite and nothing else -- see
+#     .github/codeql/codeql-config.yml, which deliberately sets no
+#     `queries`, `packs` or `query-filters`. The CodeQL Action wires it up
+#     for c-cpp, javascript, python and a few others; neither `rust` nor
+#     `actions` is on that list, so both analyse in full each time.
+#   - A `changes` job that analyses only the languages a pull request
+#     touches.
+#   - `concurrency`, so a second push to a branch cancels the first rather
+#     than queueing behind it, and `timeout-minutes` on every job.
+#
+# Rust runs on main, on the weekly schedule and on a manual run -- not on
+# pull requests. That is the conclusion of measuring it on
+# jvishnefske/middleware, where the Rust job took 45 minutes and then, after
+# two crates were added to that repository's dependency graph, over 75: the
+# cost is almost entirely resolving and querying the dependency graph rather
+# than the first-party code, and query evaluation grows faster than the
+# graph does. The two levers that would shrink it both cost real coverage
+# (restricting cargo features `cfg`s out our own source; dropping queries
+# from the suite is the opposite of the point), so instead the whole default
+# suite runs over all production Rust, with nothing excluded or suppressed,
+# on every merge to main and once a week.
+#
+# This repository is far smaller than middleware -- 67 Rust files, 75
+# packages in the root lock file -- so its Rust job may well be quick enough
+# to gate a pull request on. The wall time is reported on each run; if it
+# stays comfortably short, moving `rust` back into the pull-request set is a
+# one-line change to the `changes` job below. Until then, note the
+# consequence: this is a Rust repository, so a pull request that touches only
+# Rust selects no language at all and `CodeQL complete` passes without
+# scanning anything. Rust's findings arrive on merge.
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Weekly. Off the hour, to avoid the top-of-hour crowd on GitHub's
+    # shared runners.
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+# Least privilege: read the code and nothing else. The one job that uploads
+# results asks for `security-events: write` itself.
+permissions:
+  contents: read
+
+jobs:
+  # Which languages this event needs. Everything on main, a schedule or a
+  # manual run; only what the diff touches on a pull request.
+  changes:
+    name: Languages to analyze
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      languages: ${{ steps.pick.outputs.languages }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # The pull request's base commit has to be in the history for the
+          # diff below.
+          fetch-depth: 0
+
+      - id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+
+          # Rust is analysed on main, on the weekly schedule and on a manual
+          # run, but not on pull requests. See the note at the top of the file.
+          if [ "$EVENT" != "pull_request" ]; then
+            echo 'languages=["actions","rust"]' >> "$GITHUB_OUTPUT"
+            echo "\`$EVENT\`: analyzing every language, Rust included." \
+              >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          files=$(git diff --name-only "$BASE" HEAD)
+
+          # A change to this workflow or to the CodeQL configuration can
+          # affect any language, so it re-runs all of the quick ones.
+          if printf '%s\n' "$files" |
+             grep -qE '^\.github/(workflows/codeql\.yml|codeql/)'; then
+            echo 'languages=["actions"]' >> "$GITHUB_OUTPUT"
+            echo "CodeQL's own configuration changed: analyzing every pull-request language." \
+              >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          langs=()
+          pick() {
+            if printf '%s\n' "$files" | grep -qE "$2"; then
+              langs+=("$1")
+            fi
+          }
+          # No `rust` here, on purpose -- main and the schedule cover it.
+          pick actions '^\.github/(workflows|actions)/'
+
+          if [ ${#langs[@]} -eq 0 ]; then
+            languages='[]'
+            echo "No analyzed language was touched; nothing to scan." >> "$GITHUB_STEP_SUMMARY"
+          else
+            languages=$(jq -cn '$ARGS.positional' --args "${langs[@]}")
+            echo "Analyzing: $languages" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "languages=$languages" >> "$GITHUB_OUTPUT"
+
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    needs: changes
+    if: needs.changes.outputs.languages != '[]'
+    runs-on: ubuntu-latest
+    # `actions` finishes in well under a minute, so 45 minutes means a job
+    # that reaches it is wedged rather than slow. Rust gets its own budget
+    # for the runs where nothing waits on it. Both exist so that a job is
+    # capped instead of sitting on a runner for the six hours Actions would
+    # otherwise allow.
+    timeout-minutes: ${{ matrix.language == 'rust' && 120 || 45 }}
+    permissions:
+      security-events: write
+      contents: read
+      # Private forks and the Action's own run lookups; harmless here.
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ${{ fromJSON(needs.changes.outputs.languages) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # flight/ is its own workspace and depends on jvishnefske/middleware
+      # through `../../middleware`, so without it `cargo metadata` cannot
+      # resolve that workspace and the extractor loses type resolution across
+      # its seven crates -- 28 of the repository's 67 Rust files. Checked out
+      # next to the repository at the commit the Flight sim job in ci.yml
+      # pins, and kept outside the checkout on purpose: CodeQL's source root
+      # is the repository, so middleware is resolved as a dependency
+      # (signatures only) and never extracted as our own code.
+      - name: Check out middleware at the pinned commit
+        if: matrix.language == 'rust'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: jvishnefske/middleware
+          ref: ac0b741017a4c875798f67cf0c533e6c713e62b2
+          path: _middleware
+
+      - name: Put middleware where ../../middleware resolves
+        if: matrix.language == 'rust'
+        run: mv _middleware ../middleware
+
+      # The Rust extractor resolves both workspaces with every feature
+      # enabled, so it reaches more of the registry than a plain
+      # `cargo build` would, and resolving it is the slow half of extraction.
+      # `cache-targets: false`: it compiles nothing under `build-mode: none`
+      # and uses its own scratch CARGO_TARGET_DIR, so cached `target/`
+      # directories would be dead weight.
+      - name: Cache the cargo registry for the Rust extractor
+        if: matrix.language == 'rust'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: codeql
+          cache-targets: false
+          cache-all-crates: true
+          workspaces: |
+            .
+            flight
+
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          config-file: ./.github/codeql/codeql-config.yml
+
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          # One category per language, so each job's results replace only
+          # their own language's and never each other's.
+          category: "/language:${{ matrix.language }}"
+
+  # One check with a stable name, whatever the matrix turned out to be. The
+  # per-language checks come and go with the diff, so this is the one to
+  # read -- and the only one that could sensibly be required.
+  #
+  # Not named "CodeQL": code scanning's own app posts a check by that name
+  # once results are uploaded, and two checks with one name are unreadable
+  # in the merge box and ambiguous to anything matching on it.
+  complete:
+    name: CodeQL complete
+    needs: [changes, analyze]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          CHANGES: ${{ needs.changes.result }}
+          ANALYZE: ${{ needs.analyze.result }}
+          LANGUAGES: ${{ needs.changes.outputs.languages }}
+        run: |
+          set -euo pipefail
+          if [ "$CHANGES" != "success" ]; then
+            echo "Choosing the languages to analyze did not succeed: $CHANGES." >&2
+            exit 1
+          fi
+          case "$ANALYZE" in
+            success)
+              echo "CodeQL analyzed $LANGUAGES."
+              ;;
+            skipped)
+              echo "No analyzed language was touched; nothing to scan."
+              ;;
+            *)
+              echo "CodeQL analysis $ANALYZE for at least one of $LANGUAGES." >&2
+              exit 1
+              ;;
+          esac
