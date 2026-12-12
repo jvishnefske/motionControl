@@ -167,6 +167,10 @@ pub struct DockerRun<'a> {
     pub gui: bool,
     /// `/dev/dri` exists on the host (only used with `gui`).
     pub dri: bool,
+    /// Host groups that own the `/dev/dri` nodes (only used with `gui` and
+    /// `dri`). The image runs as an unprivileged user, so it joins these
+    /// groups to open the GPU nodes that `--device` passes through.
+    pub dri_gids: &'a [u32],
     /// Host environment values forwarded when `gui`: DISPLAY, WAYLAND_DISPLAY, XDG_RUNTIME_DIR.
     pub display: Option<&'a str>,
     pub wayland_display: Option<&'a str>,
@@ -212,6 +216,10 @@ pub fn docker_run_args(o: &DockerRun<'_>) -> Vec<String> {
         if o.dri {
             a.push("--device".into());
             a.push("/dev/dri".into());
+            for gid in o.dri_gids {
+                a.push("--group-add".into());
+                a.push(gid.to_string());
+            }
         }
     }
     a.push(o.image.into());
@@ -486,11 +494,26 @@ mod tests {
             cmd: &cmd,
             gui: true,
             dri: true,
+            dri_gids: &[44, 992],
             display: Some(":0"),
             ..Default::default()
         });
         assert!(g.windows(2).any(|w| w == ["-e", "DISPLAY=:0"]));
         assert!(g.windows(2).any(|w| w == ["--device", "/dev/dri"]));
+        assert!(g.windows(2).any(|w| w == ["--group-add", "44"]));
+        assert!(g.windows(2).any(|w| w == ["--group-add", "992"]));
+        // Without a GPU passed through, no groups are added.
+        let n = docker_run_args(&DockerRun {
+            name: "n",
+            image: "img",
+            env: &env,
+            cmd: &cmd,
+            gui: true,
+            dri: false,
+            dri_gids: &[44],
+            ..Default::default()
+        });
+        assert!(!n.iter().any(|x| x == "--group-add"));
         assert_eq!(g.last().map(String::as_str), Some("px4"));
     }
 

@@ -58,6 +58,16 @@ RUN make px4_sitl \
 COPY flight-entrypoint.sh /usr/local/bin/flight-entrypoint
 RUN chmod 0755 /usr/local/bin/flight-entrypoint
 
+# Run as the image's unprivileged `ubuntu` user (uid 1000), not root. PX4
+# writes parameters, logs and its etc symlink under rootfs, so that one
+# directory is the user's; the rest of the tree stays root-owned and
+# read-only to it. gz keeps its cache in $HOME (/home/ubuntu). `video`
+# opens /dev/dri/card*; flight-launch adds the host's render group with
+# --group-add when it passes /dev/dri through.
+RUN chown -R ubuntu:ubuntu build/px4_sitl_default/rootfs \
+ && usermod -aG video ubuntu
+USER ubuntu
+
 # Documentation only: --network host is what flight-launch uses.
 EXPOSE 14550/udp 14540/udp 14580/udp 18570/udp
 
