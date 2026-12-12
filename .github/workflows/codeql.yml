@@ -94,7 +94,7 @@ jobs:
     outputs:
       languages: ${{ steps.pick.outputs.languages }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The pull request's base commit has to be in the history for the
           # diff below.
@@ -174,7 +174,7 @@ jobs:
       matrix:
         language: ${{ fromJSON(needs.changes.outputs.languages) }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # flight/ is its own workspace and depends on jvishnefske/middleware
       # through `../../middleware`, so without it `cargo metadata` cannot
@@ -186,7 +186,7 @@ jobs:
       # (signatures only) and never extracted as our own code.
       - name: Check out middleware at the pinned commit
         if: matrix.language == 'rust'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: jvishnefske/middleware
           ref: ac0b741017a4c875798f67cf0c533e6c713e62b2
