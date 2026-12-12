@@ -83,17 +83,36 @@ pub(crate) fn docker_run_args_for(
     let display = std::env::var("DISPLAY").ok();
     let wayland = std::env::var("WAYLAND_DISPLAY").ok();
     let xdg = std::env::var("XDG_RUNTIME_DIR").ok();
+    let dri = std::path::Path::new("/dev/dri");
+    let gids = if gui { dri_gids(dri) } else { Vec::new() };
     env::docker_run_args(&DockerRun {
         name,
         image,
         env,
         gui,
-        dri: std::path::Path::new("/dev/dri").exists(),
+        dri: dri.exists(),
+        dri_gids: &gids,
         display: display.as_deref(),
         wayland_display: wayland.as_deref(),
         xdg_runtime_dir: xdg.as_deref(),
         cmd,
     })
+}
+
+/// Groups that own the device nodes in `dir` (the host's `/dev/dri`),
+/// sorted and without duplicates; empty when `dir` can't be read.
+pub(crate) fn dri_gids(dir: &std::path::Path) -> Vec<u32> {
+    use std::os::unix::fs::MetadataExt;
+    let mut gids: Vec<u32> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.gid())
+        .collect();
+    gids.sort_unstable();
+    gids.dedup();
+    gids
 }
 
 #[async_trait]
@@ -176,5 +195,28 @@ impl Module for Px4Sitl {
 
     fn status(&self) -> ModuleStatus {
         get_status(&self.status)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dri_gids;
+    use std::os::unix::fs::MetadataExt;
+
+    #[test]
+    fn dri_gids_missing_dir_is_empty() {
+        assert!(dri_gids(std::path::Path::new("/nonexistent/flight-launch-dri")).is_empty());
+    }
+
+    #[test]
+    fn dri_gids_reads_owner_groups_once() {
+        let dir = std::env::temp_dir().join(format!("flight-launch-dri-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("card0"), b"").unwrap();
+        std::fs::write(dir.join("renderD128"), b"").unwrap();
+        let gid = std::fs::metadata(dir.join("card0")).unwrap().gid();
+        let got = dri_gids(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(got, vec![gid]);
     }
 }
