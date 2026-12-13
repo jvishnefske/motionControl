@@ -172,6 +172,11 @@ impl MotionPlanner {
 
     /// Plan a linear move and push segments into the queue.
     /// Returns the number of segments generated.
+    ///
+    /// A move whose step delta on any axis does not fit the segment's `i32`
+    /// step counts is rejected: nothing is queued, the position is kept and 0
+    /// is returned. (Before, the delta was truncated with `as i32`, which can
+    /// flip a move's direction, and the i64 arithmetic could overflow.)
     pub fn plan_linear_move(
         &mut self,
         target: &AxisValues,
@@ -188,16 +193,18 @@ impl MotionPlanner {
         // Compute delta steps for each axis
         let mut delta = [0i32; 4];
         let mut direction = [true; 4];
-        let mut max_delta: i32 = 0;
+        let mut max_delta: u32 = 0;
 
         for i in 0..4 {
-            let d = target_steps[i] - self.position_steps[i];
-            delta[i] = d as i32;
+            let Some(d) = target_steps[i]
+                .checked_sub(self.position_steps[i])
+                .and_then(|d| i32::try_from(d).ok())
+            else {
+                return 0;
+            };
+            delta[i] = d;
             direction[i] = d >= 0;
-            let abs_d = if d >= 0 { d } else { -d } as i32;
-            if abs_d > max_delta {
-                max_delta = abs_d;
-            }
+            max_delta = max_delta.max(d.unsigned_abs());
         }
 
         if max_delta == 0 {
@@ -255,7 +262,7 @@ impl MotionPlanner {
             match target_val {
                 Some(v) => match mode {
                     PositionMode::Absolute => (v * spm) as i64,
-                    PositionMode::Relative => current + (v * spm) as i64,
+                    PositionMode::Relative => current.saturating_add((v * spm) as i64),
                 },
                 None => current,
             }
@@ -571,5 +578,38 @@ mod tests {
         planner.plan_linear_move(&axes(Some(10.0), None, None, None), Some(3000.0), false);
         let pos = planner.position_mm();
         assert!((pos[0] - 10.0).abs() < 0.1);
+    }
+
+    // Found by fuzz/fuzz_targets/dispatch_plan.rs ("G1 X-99999999999999999999"
+    // after a move to +X): the i64 step delta overflowed, and deltas beyond
+    // i32 were truncated, which could reverse a move.
+    #[test]
+    fn test_move_too_large_for_segment_is_rejected() {
+        let mut planner = MotionPlanner::new();
+        planner.plan_linear_move(&axes(Some(10.0), None, None, None), Some(3000.0), false);
+        while planner.next_segment().is_some() {}
+        let before = planner.position_mm();
+
+        // Saturates to i64::MIN steps: the subtraction used to overflow.
+        let n = planner.plan_linear_move(&axes(Some(-1.0e30), None, None, None), None, false);
+        assert_eq!(n, 0);
+        assert!(!planner.has_pending());
+        assert_eq!(planner.position_mm(), before);
+
+        // 2^32 + 800 steps: `as i32` used to turn this into an 800-step move.
+        let n = planner.plan_linear_move(&axes(Some(53_687_101.0), None, None, None), None, false);
+        assert_eq!(n, 0);
+        assert_eq!(planner.position_mm(), before);
+    }
+
+    #[test]
+    fn test_relative_move_saturates_instead_of_overflowing() {
+        let mut planner = MotionPlanner::new();
+        planner.set_relative();
+        for _ in 0..3 {
+            let n = planner.plan_linear_move(&axes(Some(1.0e30), None, None, None), None, false);
+            assert_eq!(n, 0);
+        }
+        assert_eq!(planner.position_mm()[0], 0.0);
     }
 }

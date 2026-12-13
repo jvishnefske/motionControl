@@ -1,0 +1,40 @@
+[package]
+name = "motioncontrol-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+gcode-parser = { path = "../crates/gcode-parser" }
+dispatcher = { path = "../crates/dispatcher" }
+motion-planner = { path = "../crates/motion-planner" }
+sdcard = { path = "../crates/sdcard" }
+
+# Keep this crate out of the firmware workspace: it is host-only and nightly-only.
+[workspace]
+
+[[bin]]
+name = "gcode_parse_line"
+path = "fuzz_targets/gcode_parse_line.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dispatch_plan"
+path = "fuzz_targets/dispatch_plan.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sdcard_line_reader"
+path = "fuzz_targets/sdcard_line_reader.rs"
+test = false
+doc = false
+bench = false
