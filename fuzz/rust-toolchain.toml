@@ -1,0 +1,4 @@
+# cargo-fuzz needs nightly (-Zsanitizer); the firmware workspace stays on stable.
+[toolchain]
+channel = "nightly"
+profile = "minimal"

@@ -14,13 +14,15 @@ pub fn parse_line(line: &str) -> GCodeCommand {
         return GCodeCommand::Comment;
     }
 
-    let bytes = line.as_bytes();
-    if bytes.is_empty() {
-        return GCodeCommand::Comment;
-    }
-
-    let letter = bytes[0].to_ascii_uppercase();
-    let rest = &line[1..];
+    // The command letter must be ASCII; anything else (a stray UTF-8
+    // character, say) is not a command. Slicing by `chars` keeps `rest` on a
+    // character boundary, where `&line[1..]` would panic.
+    let mut chars = line.chars();
+    let letter = match chars.next() {
+        Some(c) if c.is_ascii() => (c as u8).to_ascii_uppercase(),
+        _ => return GCodeCommand::Comment,
+    };
+    let rest = chars.as_str();
 
     let code = match parse_u16(rest) {
         Some((c, _)) => c,
@@ -242,7 +244,11 @@ fn parse_f32_at(bytes: &[u8], i: &mut usize) -> f32 {
     let mut integer_part: i64 = 0;
     let mut has_integer = false;
     while *i < bytes.len() && bytes[*i].is_ascii_digit() {
-        integer_part = integer_part * 10 + (bytes[*i] - b'0') as i64;
+        // Saturate rather than overflow on absurdly long digit runs: the
+        // result is cast to f32 anyway, and i64::MAX is far beyond any axis.
+        integer_part = integer_part
+            .saturating_mul(10)
+            .saturating_add(i64::from(bytes[*i] - b'0'));
         *i += 1;
         has_integer = true;
     }
@@ -414,6 +420,30 @@ mod tests {
         match parse_line("") {
             GCodeCommand::Comment => {}
             _ => panic!("Expected Comment"),
+        }
+    }
+
+    // Found by fuzz/fuzz_targets/gcode_parse_line.rs: a multi-byte first
+    // character made `&line[1..]` slice inside it and panic.
+    #[test]
+    fn test_non_ascii_command_letter_is_not_a_command() {
+        assert!(matches!(parse_line("\u{4ae}.M1"), GCodeCommand::Comment));
+        assert!(matches!(parse_line("\u{e9}1 X2"), GCodeCommand::Comment));
+        assert!(matches!(parse_line("  \u{1f600}"), GCodeCommand::Comment));
+    }
+
+    // Found by fuzz/fuzz_targets/dispatch_plan.rs: a long digit run
+    // overflowed the i64 integer accumulator in `parse_f32_at`.
+    #[test]
+    fn test_huge_integer_part_saturates() {
+        match parse_line("G1 X99999999999999999999999999 Y-99999999999999999999999999") {
+            GCodeCommand::LinearMove { axes, .. } => {
+                let x = axes.x.unwrap();
+                let y = axes.y.unwrap();
+                assert!(x.is_finite() && x > 9.0e18);
+                assert!(y.is_finite() && y < -9.0e18);
+            }
+            _ => panic!("Expected LinearMove"),
         }
     }
 }
