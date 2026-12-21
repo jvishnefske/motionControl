@@ -213,13 +213,16 @@ function renderControls(s) {
   $("run").textContent = s.test_running ? "Test running…" : "Run mission test";
 }
 
-function fmt(x, d, u) { return x == null || isNaN(x) ? "—" : x.toFixed(d) + (u || ""); }
+function fmt(x, d, u) { return x == null || Number.isNaN(x) ? "—" : x.toFixed(d) + (u || ""); }
 
 function renderTelemetry(s) {
   const t = s.telemetry;
   if (!t) { ["mode", "armed", "alt", "spd", "bat", "seq"].forEach(k => $("t-" + k).textContent = "—"); return; }
   $("t-mode").textContent = t.mode.toUpperCase();
-  $("t-armed").textContent = t.armed ? "ARMED" : (t.landed ? "SAFE" : "DISARMED");
+  let armedText = "DISARMED";
+  if (t.armed) armedText = "ARMED";
+  else if (t.landed) armedText = "SAFE";
+  $("t-armed").textContent = armedText;
   $("t-armed").className = t.armed ? "armed" : "disarmed";
   $("t-alt").textContent = fmt(t.rel_alt_m, 1, " m");
   $("t-spd").textContent = fmt(Math.hypot(t.vel_ned[0], t.vel_ned[1]), 1, " m/s");
@@ -236,9 +239,13 @@ function renderReport(s) {
   $("velapsed").textContent = fmt(el, 1, " s") + (r.max_alt_error_m ? " · Δalt " + fmt(r.max_alt_error_m, 1, " m") : "");
   $("mname").textContent = r.mission;
   const icon = { passed: "✓", failed: "✗", pending: "·" };
-  $("checks").innerHTML = r.checks.map(c => `<li class="${c.state}"><span class="ic">${icon[c.state] || "?"}</span>
-    <span>${esc(c.name)}</span><span class="t">${c.at_s != null ? fmt(c.at_s, 1, " s") : c.state}</span>
-    ${c.detail ? `<span class="d">${esc(c.detail)}</span>` : ""}</li>`).join("");
+  $("checks").innerHTML = r.checks.map(c => {
+    const detail = c.detail ? '<span class="d">' + esc(c.detail) + "</span>" : "";
+    const timing = c.at_s != null ? fmt(c.at_s, 1, " s") : c.state;
+    return `<li class="${c.state}"><span class="ic">${icon[c.state] || "?"}</span>
+    <span>${esc(c.name)}</span><span class="t">${timing}</span>
+    ${detail}</li>`;
+  }).join("");
 }
 
 function niceStep(span) {
@@ -335,7 +342,7 @@ function addLog(l) {
   const ts = new Date().toTimeString().slice(0, 8);
   d.innerHTML = `<span class="ts">${ts}</span> <span class="src">[${esc(l.source)}]</span> ${esc(l.text)}`;
   box.appendChild(d);
-  while (box.children.length > 600) box.removeChild(box.firstChild);
+  while (box.children.length > 600) box.firstChild.remove();
   if ($("follow").checked) box.scrollTop = box.scrollHeight;
 }
 

@@ -132,8 +132,10 @@ jobs:
 
           langs=()
           pick() {
-            if printf '%s\n' "$files" | grep -qE "$2"; then
-              langs+=("$1")
+            local lang="$1"
+            local pattern="$2"
+            if printf '%s\n' "$files" | grep -qE "$pattern"; then
+              langs+=("$lang")
             fi
           }
           # Anything the extractor for that language would read, plus the

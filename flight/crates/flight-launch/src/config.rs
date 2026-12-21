@@ -183,10 +183,12 @@ pub fn find_qgc(
             let mut found: Vec<PathBuf> = rd
                 .filter_map(|e| e.ok().map(|e| e.path()))
                 .filter(|p| {
-                    p.file_name().map(|n| n.to_string_lossy()).is_some_and(|n| {
-                        n.starts_with("QGroundControl")
-                            && n.to_ascii_lowercase().ends_with(".appimage")
-                    })
+                    p.file_name()
+                        .map(std::ffi::OsStr::to_string_lossy)
+                        .is_some_and(|n| {
+                            n.starts_with("QGroundControl")
+                                && n.to_ascii_lowercase().ends_with(".appimage")
+                        })
                 })
                 .collect();
             found.sort();

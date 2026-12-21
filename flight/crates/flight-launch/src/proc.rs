@@ -22,11 +22,16 @@ pub(crate) fn new_status() -> SharedStatus {
 }
 
 pub(crate) fn set_status(status: &SharedStatus, s: ModuleStatus) {
-    *status.lock().unwrap_or_else(|e| e.into_inner()) = s;
+    *status
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = s;
 }
 
 pub(crate) fn get_status(status: &SharedStatus) -> ModuleStatus {
-    status.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    status
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 /// Log sink bound to a source name.

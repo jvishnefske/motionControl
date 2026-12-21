@@ -124,7 +124,10 @@ impl Shared {
     }
 
     fn with<R>(&self, f: impl FnOnce(&mut StatsCell) -> R) -> R {
-        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         f(&mut g)
     }
 
