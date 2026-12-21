@@ -34,12 +34,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 RUN apt-get update -y --quiet \
  && apt-get install -y --quiet --no-install-recommends \
-      ca-certificates git gnupg lsb-release sudo wget tzdata \
- && rm -rf /var/lib/apt/lists/*
-
-# Shallow clone of the tag and its submodules (GitHub serves submodule
-# commits by sha). `git describe` still finds the tag for PX4's version.
-RUN git clone --depth 1 --branch "${PX4_TAG}" \
+      ca-certificates git gnupg lsb-release sudo tzdata wget \
+ && rm -rf /var/lib/apt/lists/* \
+ && git clone --depth 1 --branch "${PX4_TAG}" \
       --recurse-submodules --shallow-submodules --jobs 8 \
       https://github.com/PX4/PX4-Autopilot.git /opt/PX4-Autopilot \
  && git config --global --add safe.directory '*'
@@ -48,9 +45,8 @@ WORKDIR /opt/PX4-Autopilot
 
 # Build tools, Python requirements and Gazebo Harmonic; no NuttX toolchain.
 RUN bash Tools/setup/ubuntu.sh --no-nuttx \
- && rm -rf /var/lib/apt/lists/*
-
-RUN make px4_sitl \
+ && rm -rf /var/lib/apt/lists/* \
+ && make px4_sitl \
  && cmake --build build/px4_sitl_default --target px4_gz_plugins \
  && test -x build/px4_sitl_default/bin/px4 \
  && test -f build/px4_sitl_default/rootfs/gz_env.sh

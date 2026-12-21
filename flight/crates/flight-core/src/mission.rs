@@ -46,7 +46,7 @@ pub struct Mission {
 
 impl Mission {
     /// Names of the built-in missions, for the UI.
-    pub const BUILTIN: [&'static str; 2] = ["box", "survey"];
+    pub const BUILTIN: [&str; 2] = ["box", "survey"];
 
     /// A built-in mission for `airframe` around `home`.
     pub fn builtin(name: &str, airframe: Airframe, home: GeoPoint) -> Option<Mission> {
