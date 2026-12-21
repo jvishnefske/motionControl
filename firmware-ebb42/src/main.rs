@@ -17,7 +17,7 @@
 #![no_std]
 #![no_main]
 
-use defmt::*;
+use defmt::{debug, info, warn};
 use embassy_executor::Spawner;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;

@@ -3,7 +3,7 @@
 //! Every supported command is represented as a variant with its parsed parameters.
 //! This keeps business logic clean — pattern match on the command, not raw strings.
 
-use crate::types::*;
+use crate::types::{AxisFlags, AxisValues, DriverMode};
 
 /// A fully parsed G-code command.
 #[derive(Clone, Debug, defmt::Format)]

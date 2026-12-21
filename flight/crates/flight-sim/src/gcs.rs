@@ -11,7 +11,7 @@ use anyhow::Context;
 use async_trait::async_trait;
 use flight_core::{Backend, LogLevel, Module, ModuleKind, ModuleStatus, SimContext};
 use mavlink::MavHeader;
-use mavlink::common::*;
+use mavlink::common::{HEARTBEAT_DATA, MavAutopilot, MavMessage, MavModeFlag, MavState, MavType};
 use tokio::net::UdpSocket;
 use tokio::task::JoinHandle;
 

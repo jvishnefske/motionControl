@@ -247,6 +247,57 @@ function niceStep(span) {
   return 10 * p;
 }
 
+function mapBounds(pts) {
+  let minN = Infinity, maxN = -Infinity, minE = Infinity, maxE = -Infinity;
+  for (const [n, e] of pts) { minN = Math.min(minN, n); maxN = Math.max(maxN, n); minE = Math.min(minE, e); maxE = Math.max(maxE, e); }
+  return { minN, maxN, minE, maxE };
+}
+
+function drawGrid(g, m) {
+  const { W, H, k, cN, cE, X, Y } = m;
+  const step = niceStep(Math.max(W, H) / k);
+  g.strokeStyle = "#161c23"; g.lineWidth = 1; g.font = "10px " + getComputedStyle(document.body).fontFamily;
+  g.fillStyle = "#3a4550";
+  const e0 = Math.floor((cE - W / 2 / k) / step) * step, n0 = Math.floor((cN - H / 2 / k) / step) * step;
+  for (let e = e0; X(e) < W; e += step) { g.beginPath(); g.moveTo(X(e) + .5, 0); g.lineTo(X(e) + .5, H); g.stroke(); g.fillText(e.toFixed(0), X(e) + 3, H - 4); }
+  for (let n = n0; Y(n) > 0; n += step) { g.beginPath(); g.moveTo(0, Y(n) + .5); g.lineTo(W, Y(n) + .5); g.stroke(); g.fillText(n.toFixed(0), 3, Y(n) - 3); }
+  $("scale").textContent = "grid " + step + " m · N up";
+}
+
+function drawPlanned(g, m, s) {
+  const { X, Y } = m;
+  if (!s.waypoints.length) return;
+  g.setLineDash([5, 4]); g.strokeStyle = "#4fb3ff88"; g.lineWidth = 1.2; g.beginPath();
+  g.moveTo(X(0), Y(0));
+  for (const w of s.waypoints) g.lineTo(X(w[1]), Y(w[0]));
+  g.stroke(); g.setLineDash([]);
+  const done = s.report ? s.report.checks.filter(c => c.state === "passed").length : 0;
+  s.waypoints.forEach((w, i) => {
+    g.beginPath(); g.arc(X(w[1]), Y(w[0]), 5, 0, 7);
+    g.fillStyle = i + 2 <= done ? "#3ddc84" : "#12161b"; g.fill();
+    g.strokeStyle = "#4fb3ff"; g.stroke();
+    g.fillStyle = "#9fb6c9"; g.fillText(String(i), X(w[1]) + 7, Y(w[0]) - 6);
+  });
+}
+
+function drawTrack(g, m, track) {
+  const { X, Y } = m;
+  if (track.length <= 1) return;
+  g.strokeStyle = "#3ddc84"; g.lineWidth = 2; g.beginPath();
+  track.forEach(([n, e], i) => i ? g.lineTo(X(e), Y(n)) : g.moveTo(X(e), Y(n)));
+  g.stroke();
+}
+
+function drawVehicle(g, m, s, veh) {
+  const t = s.telemetry;
+  if (!(veh && t)) { $("mapinfo").textContent = "no vehicle"; return; }
+  const yaw = t.attitude[2];
+  g.save(); g.translate(m.X(veh[1]), m.Y(veh[0])); g.rotate(yaw);
+  g.beginPath(); g.moveTo(0, -10); g.lineTo(6, 7); g.lineTo(0, 3); g.lineTo(-6, 7); g.closePath();
+  g.fillStyle = t.armed ? "#ff5d5d" : "#c9d3dd"; g.fill(); g.restore();
+  $("mapinfo").textContent = `N ${veh[0].toFixed(1)}  E ${veh[1].toFixed(1)}  ·  track ${s.track.length}`;
+}
+
 function drawMap(s) {
   const cv = $("map"), wrap = $("mapwrap");
   const dpr = window.devicePixelRatio || 1;
@@ -256,58 +307,21 @@ function drawMap(s) {
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.fillStyle = "#0b0e11"; g.fillRect(0, 0, W, H);
   const pts = [[0, 0]].concat(s.waypoints.map(w => [w[0], w[1]]), s.track);
-  const t = s.telemetry;
-  let veh = null;
-  if (t && s.track.length) veh = s.track[s.track.length - 1];
+  const veh = s.telemetry && s.track.length ? s.track[s.track.length - 1] : null;
   if (veh) pts.push(veh);
-  let minN = Infinity, maxN = -Infinity, minE = Infinity, maxE = -Infinity;
-  for (const [n, e] of pts) { minN = Math.min(minN, n); maxN = Math.max(maxN, n); minE = Math.min(minE, e); maxE = Math.max(maxE, e); }
+  const { minN, maxN, minE, maxE } = mapBounds(pts);
   const spanN = Math.max(maxN - minN, 20), spanE = Math.max(maxE - minE, 20);
   const pad = 36;
   const k = Math.min((W - 2 * pad) / spanE, (H - 2 * pad) / spanN);
   const cN = (minN + maxN) / 2, cE = (minE + maxE) / 2;
-  const X = e => W / 2 + (e - cE) * k, Y = n => H / 2 - (n - cN) * k;
-  // grid
-  const step = niceStep(Math.max(W, H) / k);
-  g.strokeStyle = "#161c23"; g.lineWidth = 1; g.font = "10px " + getComputedStyle(document.body).fontFamily;
-  g.fillStyle = "#3a4550";
-  const e0 = Math.floor((cE - W / 2 / k) / step) * step, n0 = Math.floor((cN - H / 2 / k) / step) * step;
-  for (let e = e0; X(e) < W; e += step) { g.beginPath(); g.moveTo(X(e) + .5, 0); g.lineTo(X(e) + .5, H); g.stroke(); g.fillText(e.toFixed(0), X(e) + 3, H - 4); }
-  for (let n = n0; Y(n) > 0; n += step) { g.beginPath(); g.moveTo(0, Y(n) + .5); g.lineTo(W, Y(n) + .5); g.stroke(); g.fillText(n.toFixed(0), 3, Y(n) - 3); }
-  $("scale").textContent = "grid " + step + " m · N up";
-  // planned path
-  if (s.waypoints.length) {
-    g.setLineDash([5, 4]); g.strokeStyle = "#4fb3ff88"; g.lineWidth = 1.2; g.beginPath();
-    g.moveTo(X(0), Y(0));
-    for (const w of s.waypoints) g.lineTo(X(w[1]), Y(w[0]));
-    g.stroke(); g.setLineDash([]);
-    const done = s.report ? s.report.checks.filter(c => c.state === "passed").length : 0;
-    s.waypoints.forEach((w, i) => {
-      g.beginPath(); g.arc(X(w[1]), Y(w[0]), 5, 0, 7);
-      g.fillStyle = i + 2 <= done ? "#3ddc84" : "#12161b"; g.fill();
-      g.strokeStyle = "#4fb3ff"; g.stroke();
-      g.fillStyle = "#9fb6c9"; g.fillText(String(i), X(w[1]) + 7, Y(w[0]) - 6);
-    });
-  }
+  const m = { W, H, k, cN, cE, X: e => W / 2 + (e - cE) * k, Y: n => H / 2 - (n - cN) * k };
+  drawGrid(g, m);
+  drawPlanned(g, m, s);
   // home
-  g.strokeStyle = "#f5b942"; g.lineWidth = 1.5; g.strokeRect(X(0) - 5, Y(0) - 5, 10, 10);
-  g.fillStyle = "#f5b942"; g.fillText("H", X(0) + 8, Y(0) + 12);
-  // track
-  if (s.track.length > 1) {
-    g.strokeStyle = "#3ddc84"; g.lineWidth = 2; g.beginPath();
-    s.track.forEach(([n, e], i) => i ? g.lineTo(X(e), Y(n)) : g.moveTo(X(e), Y(n)));
-    g.stroke();
-  }
-  // vehicle
-  if (veh && t) {
-    const yaw = t.attitude[2];
-    g.save(); g.translate(X(veh[1]), Y(veh[0])); g.rotate(yaw);
-    g.beginPath(); g.moveTo(0, -10); g.lineTo(6, 7); g.lineTo(0, 3); g.lineTo(-6, 7); g.closePath();
-    g.fillStyle = t.armed ? "#ff5d5d" : "#c9d3dd"; g.fill(); g.restore();
-    $("mapinfo").textContent = `N ${veh[0].toFixed(1)}  E ${veh[1].toFixed(1)}  ·  track ${s.track.length}`;
-  } else {
-    $("mapinfo").textContent = "no vehicle";
-  }
+  g.strokeStyle = "#f5b942"; g.lineWidth = 1.5; g.strokeRect(m.X(0) - 5, m.Y(0) - 5, 10, 10);
+  g.fillStyle = "#f5b942"; g.fillText("H", m.X(0) + 8, m.Y(0) + 12);
+  drawTrack(g, m, s.track);
+  drawVehicle(g, m, s, veh);
 }
 
 function render(s) {
