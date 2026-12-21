@@ -5,7 +5,7 @@
 //! without any heap allocation.
 
 use crate::commands::GCodeCommand;
-use crate::types::*;
+use crate::types::{AxisFlags, AxisValues, DriverMode};
 
 /// Parse a single G-code line into a typed command.
 pub fn parse_line(line: &str) -> GCodeCommand {

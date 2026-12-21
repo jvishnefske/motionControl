@@ -56,7 +56,9 @@ pub enum Mode {
 
 impl Mode {
     pub fn custom_mode(self) -> u32 {
-        use px4::*;
+        use px4::{
+            AUTO_LAND, AUTO_LOITER, AUTO_MISSION, AUTO_RTL, AUTO_TAKEOFF, MAIN_AUTO, encode,
+        };
         match self {
             Mode::Hold => encode(MAIN_AUTO, AUTO_LOITER),
             Mode::Takeoff => encode(MAIN_AUTO, AUTO_TAKEOFF),
@@ -268,7 +270,11 @@ impl Vehicle {
 
     /// Set a PX4 custom mode.
     pub fn set_mode(&mut self, main: u8, sub: u8) -> Result<(), &'static str> {
-        use px4::*;
+        use px4::{
+            AUTO_LAND, AUTO_LOITER, AUTO_MISSION, AUTO_READY, AUTO_RTL, AUTO_TAKEOFF, MAIN_ACRO,
+            MAIN_ALTCTL, MAIN_AUTO, MAIN_MANUAL, MAIN_OFFBOARD, MAIN_POSCTL, MAIN_STABILIZED,
+            encode,
+        };
         match (main, sub) {
             (MAIN_AUTO, AUTO_MISSION) => self.start_mission(None),
             (MAIN_AUTO, AUTO_LOITER) | (MAIN_AUTO, AUTO_READY) => {
@@ -413,100 +419,125 @@ impl Vehicle {
             let here = self.pos();
             let target = it.pos.unwrap_or(here);
             let alt = if it.alt.is_finite() { it.alt } else { self.h };
-            match it.cmd {
-                MavCmd::MAV_CMD_NAV_TAKEOFF => {
-                    if !self.item_started {
-                        self.item_started = true;
-                        self.takeoff_from = here;
-                        self.takeoff_to = if dist(here, target) > 10.0 {
-                            target
-                        } else {
-                            (
-                                self.n + 1000.0 * self.yaw.cos(),
-                                self.e + 1000.0 * self.yaw.sin(),
-                            )
-                        };
-                    }
-                    let tol = if self.fw() { 2.0 } else { 0.5 };
-                    if !self.landed && self.h >= alt - tol {
-                        self.advance();
-                        continue;
-                    }
-                    return Guide::Takeoff {
-                        alt,
-                        from: self.takeoff_from,
-                        to: self.takeoff_to,
-                    };
-                }
+            let guide = match it.cmd {
+                MavCmd::MAV_CMD_NAV_TAKEOFF => self.takeoff_item_guide(here, target, alt),
                 MavCmd::MAV_CMD_NAV_WAYPOINT
                 | MavCmd::MAV_CMD_NAV_LOITER_UNLIM
                 | MavCmd::MAV_CMD_NAV_LOITER_TIME => {
-                    if self.landed {
-                        // No takeoff item: climb out toward the waypoint first.
-                        return Guide::Takeoff {
-                            alt,
-                            from: here,
-                            to: target,
-                        };
-                    }
-                    let acc = if it.acceptance > 0.0 {
-                        it.acceptance
-                    } else {
-                        self.airframe.acceptance_radius_m()
-                    };
-                    let alt_tol = if self.fw() { 10.0 } else { 1.0 };
-                    let at_wp = self.item_started
-                        || (dist(here, target) <= acc && (self.h - alt).abs() <= alt_tol);
-                    if at_wp {
-                        match it.cmd {
-                            MavCmd::MAV_CMD_NAV_LOITER_UNLIM => {
-                                self.item_started = true;
-                                return Guide::Loiter { at: target, alt };
-                            }
-                            MavCmd::MAV_CMD_NAV_LOITER_TIME => {
-                                self.item_started = true;
-                                self.item_timer += dt;
-                                if self.item_timer < it.param1 {
-                                    return Guide::Loiter { at: target, alt };
-                                }
-                            }
-                            _ => {}
-                        }
-                        self.advance();
-                        continue;
-                    }
-                    return Guide::Goto {
-                        to: target,
-                        alt,
-                        from: self.leg_start,
-                    };
+                    self.waypoint_item_guide(&it, (here, target), alt, dt)
                 }
-                MavCmd::MAV_CMD_NAV_LAND => {
-                    if self.fw() || self.descending || dist(here, target) < 1.0 {
-                        self.descending = true;
-                        return Guide::Descend { at: target };
-                    }
-                    return Guide::Goto {
-                        to: target,
-                        alt: self.h.max(1.0),
-                        from: self.leg_start,
-                    };
-                }
+                MavCmd::MAV_CMD_NAV_LAND => Some(self.land_item_guide(here, target)),
                 MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH => {
                     self.events.push(Event::Reached(self.current as u16));
                     self.current = self.mission.len();
                     self.enter_rtl();
-                    return self.rtl_guide();
+                    Some(self.rtl_guide())
                 }
                 // DO_* and other non-navigation items: nothing to fly.
                 _ => {
                     self.advance();
-                    continue;
+                    None
                 }
+            };
+            if let Some(g) = guide {
+                return g;
             }
         }
         self.enter_hold();
         self.hold_guide()
+    }
+
+    /// `None` means the item completed and the mission advanced.
+    fn takeoff_item_guide(
+        &mut self,
+        here: (f64, f64),
+        target: (f64, f64),
+        alt: f64,
+    ) -> Option<Guide> {
+        if !self.item_started {
+            self.item_started = true;
+            self.takeoff_from = here;
+            self.takeoff_to = if dist(here, target) > 10.0 {
+                target
+            } else {
+                (
+                    self.n + 1000.0 * self.yaw.cos(),
+                    self.e + 1000.0 * self.yaw.sin(),
+                )
+            };
+        }
+        let tol = if self.fw() { 2.0 } else { 0.5 };
+        if !self.landed && self.h >= alt - tol {
+            self.advance();
+            return None;
+        }
+        Some(Guide::Takeoff {
+            alt,
+            from: self.takeoff_from,
+            to: self.takeoff_to,
+        })
+    }
+
+    /// Waypoint and loiter items. `None` means the item completed and the
+    /// mission advanced.
+    fn waypoint_item_guide(
+        &mut self,
+        it: &NavItem,
+        (here, target): ((f64, f64), (f64, f64)),
+        alt: f64,
+        dt: f64,
+    ) -> Option<Guide> {
+        if self.landed {
+            // No takeoff item: climb out toward the waypoint first.
+            return Some(Guide::Takeoff {
+                alt,
+                from: here,
+                to: target,
+            });
+        }
+        let acc = if it.acceptance > 0.0 {
+            it.acceptance
+        } else {
+            self.airframe.acceptance_radius_m()
+        };
+        let alt_tol = if self.fw() { 10.0 } else { 1.0 };
+        let at_wp =
+            self.item_started || (dist(here, target) <= acc && (self.h - alt).abs() <= alt_tol);
+        if !at_wp {
+            return Some(Guide::Goto {
+                to: target,
+                alt,
+                from: self.leg_start,
+            });
+        }
+        match it.cmd {
+            MavCmd::MAV_CMD_NAV_LOITER_UNLIM => {
+                self.item_started = true;
+                return Some(Guide::Loiter { at: target, alt });
+            }
+            MavCmd::MAV_CMD_NAV_LOITER_TIME => {
+                self.item_started = true;
+                self.item_timer += dt;
+                if self.item_timer < it.param1 {
+                    return Some(Guide::Loiter { at: target, alt });
+                }
+            }
+            _ => {}
+        }
+        self.advance();
+        None
+    }
+
+    fn land_item_guide(&mut self, here: (f64, f64), target: (f64, f64)) -> Guide {
+        if self.fw() || self.descending || dist(here, target) < 1.0 {
+            self.descending = true;
+            return Guide::Descend { at: target };
+        }
+        Guide::Goto {
+            to: target,
+            alt: self.h.max(1.0),
+            from: self.leg_start,
+        }
     }
 
     fn rtl_guide(&mut self) -> Guide {

@@ -17,7 +17,18 @@ use flight_core::{
     Airframe, Backend, LogLevel, MavPorts, Module, ModuleKind, ModuleStatus, SimContext,
 };
 use mavlink::MavHeader;
-use mavlink::common::*;
+use mavlink::common::{
+    ATTITUDE_DATA, AUTOPILOT_VERSION_DATA, BATTERY_STATUS_DATA, COMMAND_ACK_DATA,
+    EXTENDED_SYS_STATE_DATA, GLOBAL_POSITION_INT_DATA, GPS_RAW_INT_DATA, GpsFixType,
+    HEARTBEAT_DATA, HOME_POSITION_DATA, LOCAL_POSITION_NED_DATA, MISSION_ACK_DATA,
+    MISSION_COUNT_DATA, MISSION_CURRENT_DATA, MISSION_ITEM_INT_DATA, MISSION_ITEM_REACHED_DATA,
+    MISSION_REQUEST_INT_DATA, MavAutopilot, MavBatteryFunction, MavBatteryType, MavCmd, MavFrame,
+    MavLandedState, MavMessage, MavMissionResult, MavModeFlag, MavParamType, MavProtocolCapability,
+    MavResult, MavSeverity, MavState, MavSysStatusSensor, MavType, MavVtolState, PARAM_SET_DATA,
+    PARAM_VALUE_DATA, STATUSTEXT_DATA, SYS_STATUS_DATA, VFR_HUD_DATA,
+};
+#[allow(deprecated)] // MISSION_REQUEST_DATA: answered for older GCS peers
+use mavlink::common::{MISSION_ITEM_DATA, MISSION_REQUEST_DATA};
 use mavlink::types::CharArray;
 use tokio::net::UdpSocket;
 use tokio::task::JoinHandle;
@@ -96,6 +107,28 @@ struct Server {
 
 fn param_id(name: &str) -> CharArray<16> {
     CharArray::from(name)
+}
+
+/// Upgrade a legacy float `MISSION_ITEM` to the integer form used internally.
+#[allow(deprecated)]
+fn mission_item_to_int(it: &MISSION_ITEM_DATA) -> MISSION_ITEM_INT_DATA {
+    MISSION_ITEM_INT_DATA {
+        param1: it.param1,
+        param2: it.param2,
+        param3: it.param3,
+        param4: it.param4,
+        x: (f64::from(it.x) * 1e7) as i32,
+        y: (f64::from(it.y) * 1e7) as i32,
+        z: it.z,
+        seq: it.seq,
+        command: it.command,
+        target_system: it.target_system,
+        target_component: it.target_component,
+        frame: it.frame,
+        current: it.current,
+        autocontinue: it.autocontinue,
+        ..Default::default()
+    }
 }
 
 fn param_name(id: &CharArray<16>) -> String {
@@ -608,60 +641,13 @@ impl Server {
             }
             // ---- mission protocol (server side) ----
             MavMessage::MISSION_COUNT(c) if for_us(c.target_system, c.target_component) => {
-                if f.mission_type != 0 {
-                    let r = if c.count == 0 {
-                        MavMissionResult::MAV_MISSION_ACCEPTED
-                    } else {
-                        MavMissionResult::MAV_MISSION_UNSUPPORTED
-                    };
-                    self.mission_ack(link, from, sys, comp, r, f.mission_type);
-                } else if c.count == 0 {
-                    self.upload = None;
-                    self.set_mission(Vec::new());
-                    self.mission_ack(
-                        link,
-                        from,
-                        sys,
-                        comp,
-                        MavMissionResult::MAV_MISSION_ACCEPTED,
-                        0,
-                    );
-                } else {
-                    self.upload = Some(Upload {
-                        link,
-                        peer: from,
-                        sys,
-                        comp,
-                        count: c.count,
-                        items: Vec::with_capacity(usize::from(c.count)),
-                        last_activity: Instant::now(),
-                        retries: 0,
-                    });
-                    self.request_item(link, from, sys, comp, 0);
-                }
+                self.on_mission_count(link, from, (sys, comp), c.count, f.mission_type);
             }
             MavMessage::MISSION_ITEM_INT(it) if for_us(it.target_system, it.target_component) => {
                 self.receive_item(link, from, it, f.mission_type);
             }
             MavMessage::MISSION_ITEM(it) if for_us(it.target_system, it.target_component) => {
-                let int = MISSION_ITEM_INT_DATA {
-                    param1: it.param1,
-                    param2: it.param2,
-                    param3: it.param3,
-                    param4: it.param4,
-                    x: (f64::from(it.x) * 1e7) as i32,
-                    y: (f64::from(it.y) * 1e7) as i32,
-                    z: it.z,
-                    seq: it.seq,
-                    command: it.command,
-                    target_system: it.target_system,
-                    target_component: it.target_component,
-                    frame: it.frame,
-                    current: it.current,
-                    autocontinue: it.autocontinue,
-                    ..Default::default()
-                };
-                self.receive_item(link, from, int, f.mission_type);
+                self.receive_item(link, from, mission_item_to_int(&it), f.mission_type);
             }
             MavMessage::MISSION_REQUEST_LIST(r) if for_us(r.target_system, r.target_component) => {
                 let count = if f.mission_type == 0 {
@@ -689,23 +675,7 @@ impl Server {
                 target_component,
                 ..
             }) if for_us(target_system, target_component) => {
-                match self.items.get(usize::from(seq)) {
-                    Some(it) if f.mission_type == 0 => {
-                        let mut it = it.clone();
-                        it.target_system = sys;
-                        it.target_component = comp;
-                        it.current = u8::from(usize::from(seq) == self.v.current);
-                        self.send(link, from, &MavMessage::MISSION_ITEM_INT(it));
-                    }
-                    _ => self.mission_ack(
-                        link,
-                        from,
-                        sys,
-                        comp,
-                        MavMissionResult::MAV_MISSION_INVALID_SEQUENCE,
-                        f.mission_type,
-                    ),
-                }
+                self.on_mission_request(link, from, (sys, comp), seq, f.mission_type);
             }
             MavMessage::MISSION_CLEAR_ALL(c) if for_us(c.target_system, c.target_component) => {
                 if f.mission_type == 0 || f.mission_type == 255 {
@@ -744,27 +714,100 @@ impl Server {
                 }
             }
             MavMessage::PARAM_SET(s) if for_us(s.target_system, s.target_component) => {
-                let name = param_name(&s.param_id);
-                if let Some(i) = self.params.iter().position(|p| p.name == name) {
-                    let p = &mut self.params[i];
-                    p.value = if p.int {
-                        s.param_value.to_bits() as i32 as f32
-                    } else {
-                        s.param_value
-                    };
-                    match p.name {
-                        "RTL_RETURN_ALT" => self.v.rtl_alt = f64::from(p.value),
-                        "MIS_TAKEOFF_ALT" => self.v.takeoff_alt = f64::from(p.value),
-                        _ => {}
-                    }
-                    let to = self.dest[link];
-                    self.send_param(link, to, i);
-                    if from != to {
-                        self.send_param(link, from, i);
-                    }
-                }
+                self.on_param_set(link, from, &s);
             }
             _ => {}
+        }
+    }
+
+    fn on_mission_count(
+        &mut self,
+        link: usize,
+        from: SocketAddr,
+        (sys, comp): (u8, u8),
+        count: u16,
+        mission_type: u8,
+    ) {
+        if mission_type != 0 {
+            let r = if count == 0 {
+                MavMissionResult::MAV_MISSION_ACCEPTED
+            } else {
+                MavMissionResult::MAV_MISSION_UNSUPPORTED
+            };
+            self.mission_ack(link, from, sys, comp, r, mission_type);
+        } else if count == 0 {
+            self.upload = None;
+            self.set_mission(Vec::new());
+            self.mission_ack(
+                link,
+                from,
+                sys,
+                comp,
+                MavMissionResult::MAV_MISSION_ACCEPTED,
+                0,
+            );
+        } else {
+            self.upload = Some(Upload {
+                link,
+                peer: from,
+                sys,
+                comp,
+                count,
+                items: Vec::with_capacity(usize::from(count)),
+                last_activity: Instant::now(),
+                retries: 0,
+            });
+            self.request_item(link, from, sys, comp, 0);
+        }
+    }
+
+    fn on_mission_request(
+        &mut self,
+        link: usize,
+        from: SocketAddr,
+        (sys, comp): (u8, u8),
+        seq: u16,
+        mission_type: u8,
+    ) {
+        match self.items.get(usize::from(seq)) {
+            Some(it) if mission_type == 0 => {
+                let mut it = it.clone();
+                it.target_system = sys;
+                it.target_component = comp;
+                it.current = u8::from(usize::from(seq) == self.v.current);
+                self.send(link, from, &MavMessage::MISSION_ITEM_INT(it));
+            }
+            _ => self.mission_ack(
+                link,
+                from,
+                sys,
+                comp,
+                MavMissionResult::MAV_MISSION_INVALID_SEQUENCE,
+                mission_type,
+            ),
+        }
+    }
+
+    fn on_param_set(&mut self, link: usize, from: SocketAddr, s: &PARAM_SET_DATA) {
+        let name = param_name(&s.param_id);
+        let Some(i) = self.params.iter().position(|p| p.name == name) else {
+            return;
+        };
+        let p = &mut self.params[i];
+        p.value = if p.int {
+            s.param_value.to_bits() as i32 as f32
+        } else {
+            s.param_value
+        };
+        match p.name {
+            "RTL_RETURN_ALT" => self.v.rtl_alt = f64::from(p.value),
+            "MIS_TAKEOFF_ALT" => self.v.takeoff_alt = f64::from(p.value),
+            _ => {}
+        }
+        let to = self.dest[link];
+        self.send_param(link, to, i);
+        if from != to {
+            self.send_param(link, from, i);
         }
     }
 
