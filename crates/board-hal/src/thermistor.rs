@@ -48,3 +48,49 @@ impl ThermistorParams {
         temp_kelvin - 273.15
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The ADC reading of a divider whose thermistor has resistance `r`.
+    fn adc_for(p: &ThermistorParams, r: f32) -> u16 {
+        libm::roundf(p.adc_max * r / (r + p.r_series)) as u16
+    }
+
+    #[test]
+    fn nominal_resistance_reads_25_c() {
+        let p = ThermistorParams::default();
+        let t = p.adc_to_celsius(adc_for(&p, p.r_nominal));
+        assert!((t - 25.0).abs() < 0.5, "{t}");
+    }
+
+    #[test]
+    fn beta_equation_at_another_point() {
+        let p = ThermistorParams::default();
+        // R(T) = R0 * exp(B * (1/T - 1/T0)) at 200 C.
+        let t = 473.15_f32;
+        let r = p.r_nominal * libm::expf(p.beta * (1.0 / t - 1.0 / 298.15));
+        let reading = p.adc_to_celsius(adc_for(&p, r));
+        assert!((reading - 200.0).abs() < 2.0, "{reading}");
+    }
+
+    #[test]
+    fn hotter_means_lower_reading() {
+        let p = ThermistorParams::default();
+        let mut last = f32::INFINITY;
+        for adc in (100..4000).step_by(100) {
+            let t = p.adc_to_celsius(adc);
+            assert!(t < last, "temperature falls as the reading rises ({adc})");
+            last = t;
+        }
+    }
+
+    #[test]
+    fn open_or_shorted_sensor_is_nan() {
+        let p = ThermistorParams::default();
+        assert!(p.adc_to_celsius(0).is_nan(), "shorted");
+        assert!(p.adc_to_celsius(4095).is_nan(), "open");
+        assert!(p.adc_to_celsius(u16::MAX).is_nan());
+    }
+}
