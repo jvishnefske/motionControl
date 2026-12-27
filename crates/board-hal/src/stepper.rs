@@ -111,3 +111,42 @@ impl StepperState {
         self.position_steps as f32 / self.steps_per_mm
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn driver_ids_index_the_config_table() {
+        for (i, id) in DriverId::ALL.iter().enumerate() {
+            assert_eq!(id.index(), i);
+        }
+        assert_eq!(STEPPER_CONFIGS.len(), DriverId::ALL.len());
+    }
+
+    #[test]
+    fn first_four_drivers_have_distinct_uart_addresses() {
+        for (i, a) in STEPPER_CONFIGS[..4].iter().enumerate() {
+            assert_eq!(usize::from(a.uart_addr), i);
+        }
+        assert!(
+            STEPPER_CONFIGS[0].dir_inverted,
+            "driver 0's DIR is active low"
+        );
+    }
+
+    #[test]
+    fn position_in_millimetres() {
+        let mut s = StepperState::default();
+        assert_eq!(s.position_steps, 0);
+        assert!(s.position_mm().abs() < f32::EPSILON);
+        s.position_steps = -160;
+        assert!(
+            (s.position_mm() + 2.0).abs() < 1e-6,
+            "80 steps/mm by default"
+        );
+        s.steps_per_mm = 400.0;
+        s.position_steps = 1000;
+        assert!((s.position_mm() - 2.5).abs() < 1e-6);
+    }
+}
