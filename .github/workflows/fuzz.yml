@@ -7,7 +7,7 @@ on:
     branches: [main]
   schedule:
     # Daily longer run; the corpus cache carries coverage between runs.
-    - cron: '17 4 * * *'
+    - cron: '40 12 * * *'
   workflow_dispatch:
     inputs:
       seconds:
