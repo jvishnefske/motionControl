@@ -10,23 +10,25 @@
 #
 # What keeps it quick:
 #
-#   - `build-mode: none` for both languages. Nothing is built: CodeQL reads
+#   - `build-mode: none` for every language. Nothing is built: CodeQL reads
 #     the source. Rust supports no other mode, and `actions` never needed a
 #     build, so no `autobuild` runs anywhere.
 #   - One matrix job per language with `fail-fast: false`, so they run at
 #     once and a failure in one still reports the other.
-#   - Incremental analysis on pull requests, where it exists. GitHub caches
-#     an "overlay base" database built from main and analyses only a pull
-#     request's changed code against it. It requires `build-mode: none` and
-#     the default query suite and nothing else -- see
-#     .github/codeql/codeql-config.yml, which deliberately sets no
-#     `queries`, `packs` or `query-filters`. The CodeQL Action wires it up
-#     for c-cpp, javascript, python and a few others; neither `rust` nor
-#     `actions` is on that list, so both analyse in full each time.
+#   - The `security-and-quality` suite for every language, set on the
+#     `init` step, so CI runs the same queries as a local scan. GitHub's
+#     incremental ("overlay") pull-request analysis is only offered with the
+#     default suite, and only for c-cpp, javascript, python and a few
+#     others; `rust` and `actions` are not on that list and analysed in full
+#     each time anyway, and the one javascript file here (the inline script
+#     in flight/crates/flight-ui/src/ui.html) takes seconds in full.
 #   - A `changes` job that analyses only the languages a pull request
 #     touches.
-#   - `concurrency`, so a second push to a branch cancels the first rather
-#     than queueing behind it, and `timeout-minutes` on every job.
+#   - `concurrency`, so a second push to a pull request cancels the first
+#     rather than queueing behind it, and `timeout-minutes` on every job.
+#     Pushes to main are never cancelled: each one is analysed to the end,
+#     so main's code-scanning results always describe a commit that
+#     finished, not whichever push happened to be last.
 #
 # Both languages, Rust included, run on pull requests as well as on main and
 # the schedule. That differs from jvishnefske/middleware, which carries the
@@ -60,7 +62,7 @@
 # the fix is to drop `rust` from the `pick` list in the `changes` job below
 # so main and the schedule carry it alone. Do not reach instead for the two
 # levers that would shrink the analysis itself: restricting cargo features
-# `cfg`s out our own source, and dropping queries from the default suite is
+# `cfg`s out our own source, and dropping queries from the suite is
 # the opposite of the point.
 name: CodeQL
 
@@ -77,7 +79,9 @@ on:
 
 concurrency:
   group: codeql-${{ github.ref }}
-  cancel-in-progress: true
+  # Cancel superseded pull-request runs only; every push to main, every
+  # scheduled run and every manual run is analysed to the end.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Least privilege: read the code and nothing else. The one job that uploads
 # results asks for `security-events: write` itself.
@@ -99,6 +103,7 @@ jobs:
           # The pull request's base commit has to be in the history for the
           # diff below.
           fetch-depth: 0
+          persist-credentials: false
 
       - id: pick
         env:
@@ -107,7 +112,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          all='["actions","rust"]'
+          all='["actions","javascript-typescript","rust"]'
 
           everything() {
             echo "languages=$all" >> "$GITHUB_OUTPUT"
@@ -143,6 +148,7 @@ jobs:
           # takes five minutes on this repository -- see the top of the file.
           pick actions '^\.github/(workflows|actions)/'
           pick rust    '\.rs$|(^|/)(Cargo\.(toml|lock)|rust-toolchain\.toml)$'
+          pick javascript-typescript '\.(html?|[cm]?[jt]sx?)$'
 
           if [ ${#langs[@]} -eq 0 ]; then
             languages='[]'
@@ -177,6 +183,8 @@ jobs:
         language: ${{ fromJSON(needs.changes.outputs.languages) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # flight/ is its own workspace and depends on jvishnefske/middleware
       # through `../../middleware`, so without it `cargo metadata` cannot
@@ -193,6 +201,7 @@ jobs:
           repository: jvishnefske/middleware
           ref: ac0b741017a4c875798f67cf0c533e6c713e62b2
           path: _middleware
+          persist-credentials: false
 
       - name: Put middleware where ../../middleware resolves
         if: matrix.language == 'rust'
@@ -215,13 +224,14 @@ jobs:
             .
             flight
 
-      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
           build-mode: none
+          queries: security-and-quality
           config-file: ./.github/codeql/codeql-config.yml
 
-      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           # One category per language, so each job's results replace only
           # their own language's and never each other's.
