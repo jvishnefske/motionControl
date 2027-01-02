@@ -8,6 +8,13 @@ on:
     # ready_for_review re-runs the checks, including the SonarCloud scan, when a draft is marked ready.
     types: [opened, synchronize, reopened, ready_for_review]
 
+concurrency:
+  # A newer push to a pull request cancels that pull request's older run. Every
+  # other run (branch push, schedule, manual) is in a group of its own and is
+  # never cancelled.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # Least privilege by default; jobs that need more (the coverage uploads)
 # grant it themselves.
 permissions:
